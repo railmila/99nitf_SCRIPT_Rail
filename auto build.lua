@@ -32,7 +32,7 @@ return function(ctx)
         { name = "Sun Dial",               need = 1 },
         { name = "Regular Bed",            need = 1 },
         { name = "Farm Plot",              need = 3, stack = true },
-        { name = "Wood Rain Storage",      need = 2 },
+        { name = "Wood Rain Storage",      need = 6 },
         { name = "Crafting Bench 3",       need = 1, bench = 3 },
         { name = "Lightning Rod",          need = 1 },
         { name = "Crock Pot",              need = 1 },
