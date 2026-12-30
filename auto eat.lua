@@ -1,17 +1,19 @@
--- 99 Nights Hub | Modul: Auto Eat v4 (Luau, Obsidian UI)
--- Aus EatStewCombined des Original-Scripts. Braucht das Core-Modul.
--- Änderungen v4:
---  * isst jetzt Stew, Pumpkin Soup und Steak Dinner (die erste Mahlzeit in der Hotbar),
---  * Hotbar und Hunger-Bar werden gecacht (vorher: GetDescendants() über das ganze PlayerGui alle 0,25 s),
---  * das zuletzt gehaltene Item wird per Character.ChildAdded gemerkt statt per Dauer-Polling,
---  * Prüfung alle 0,5 s statt 0,25 s.
+-- 99 Nights Hub | Modul: Auto Eat v5 (Luau, Obsidian UI)
+-- Braucht das Core-Modul.
+-- Änderungen v5:
+--  * Essen läuft über Remote (kein Linksklick / kein Maus-Event mehr),
+--  * zuletzt gehaltenes Item wird beim Essen direkt aus dem Character gelesen
+--    (statt über ein Event, das nie geleert wurde / am Inventory-Namen scheiterte),
+--  * hält der Spieler nach dem Essen die Mahlzeit, wird das vorherige Item wieder
+--    ausgerüstet; hielt er vorher nichts, wird die Mahlzeit per Unequip-Remote abgelegt.
 -- Hunger-Bar nicht gefunden -> es wird NICHT gegessen.
+--
+-- Remote (aus Cobalt): RequestConsumeItem, Argument 1 = die Mahlzeit (Instance, z. B. Stew).
 
 return function(ctx)
     local Library, Options, Toggles = ctx.Library, ctx.Options, ctx.Toggles
     local Players = game:GetService("Players")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
-    local Workspace = game:GetService("Workspace")
     local VirtualInputManager = game:GetService("VirtualInputManager")
     local Player = Players.LocalPlayer
     local PlayerGui = Player:WaitForChild("PlayerGui")
@@ -24,6 +26,16 @@ return function(ctx)
     local Meals = U.Meals
     local UnequipHandle = ReplicatedStorage:FindFirstChild("UnequipItemHandle", true)
 
+    ------------------------------------------------------------------
+    -- Remote-Konfiguration
+    ------------------------------------------------------------------
+    local EAT_REMOTE_NAME = "RequestConsumeItem"
+
+    -- Argument für den Remote: die Mahlzeit-Instance (item), name = ihr Name.
+    local function buildEatArgs(item, name)
+        return item
+    end
+
     local NumberKeys = {
         Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three,
         Enum.KeyCode.Four, Enum.KeyCode.Five, Enum.KeyCode.Six,
@@ -33,10 +45,41 @@ return function(ctx)
 
     local lastEatTime = 0
     local eating = false
-    local lastKnownEquippedItem = nil
+    local warnedRemote = false
 
     ------------------------------------------------------------------
-    -- Hotbar (gecacht)
+    -- Remote (gecacht)
+    ------------------------------------------------------------------
+    local eatRemote
+    local function getEatRemote()
+        if eatRemote and eatRemote.Parent then return eatRemote end
+        local r = ReplicatedStorage:FindFirstChild(EAT_REMOTE_NAME, true)
+        if r and (r:IsA("RemoteEvent") or r:IsA("RemoteFunction")) then
+            eatRemote = r
+            return r
+        end
+        return nil
+    end
+
+    local function fireEat(item, name)
+        local remote = getEatRemote()
+        if not remote then return false end
+        local args = buildEatArgs(item, name)
+        if remote:IsA("RemoteFunction") then
+            -- InvokeServer kann blockieren -> eigener Thread, damit "eating" nie hängen bleibt
+            task.spawn(function()
+                local ok, err = pcall(remote.InvokeServer, remote, args)
+                if not ok then U.Log("Eat", "Remote-Fehler:", err) end
+            end)
+            return true
+        end
+        local ok, err = pcall(remote.FireServer, remote, args)
+        if not ok then U.Log("Eat", "Remote-Fehler:", err) end
+        return ok
+    end
+
+    ------------------------------------------------------------------
+    -- Hotbar (gecacht) - nur noch zum Wiederausrüsten des vorherigen Items
     ------------------------------------------------------------------
     local hotbar, hotbarTry = nil, -math.huge
     local function getHotbar()
@@ -80,14 +123,6 @@ return function(ctx)
         return nil
     end
 
-    -- erste Mahlzeit in der Hotbar: Slot, Name
-    local function findMealSlot(names)
-        for i, name in ipairs(names) do
-            if Meals[name] then return i, name end
-        end
-        return nil
-    end
-
     local function SelectHotbarSlot(slotIndex)
         local key = slotIndex and NumberKeys[slotIndex]
         if not key then return false end
@@ -100,27 +135,30 @@ return function(ctx)
     end
 
     ------------------------------------------------------------------
-    -- Zuletzt gehaltenes (Nicht-Mahlzeit-)Item merken: Event statt Polling
+    -- Was hält der Spieler gerade? (direkt aus dem Character gelesen)
     ------------------------------------------------------------------
-    local charConn
-    local function onCharacterChild(child)
-        if eating then return end
-        local name = child.Name
-        if Meals[name] then return end
+    local function isItemName(name, hotbarNames)
         local inventory = Player:FindFirstChild("Inventory")
-        if inventory and inventory:FindFirstChild(name) then
-            lastKnownEquippedItem = name
-        end
+        if inventory and inventory:FindFirstChild(name) then return true end
+        return findSlot(hotbarNames, name) ~= nil
     end
 
-    local function hookCharacter(char)
-        if charConn then charConn:Disconnect() charConn = nil end
-        if not char then return end
-        charConn = U.Signal(char.ChildAdded:Connect(onCharacterChild))
-        for _, child in ipairs(char:GetChildren()) do onCharacterChild(child) end
+    -- gibt (nicht-Mahlzeit-Item | nil, Mahlzeit | nil) zurück
+    local function getHeld()
+        local char = Player.Character
+        if not char then return nil, nil end
+        local hotbarNames = getHotbarNames()
+        local heldItem, heldMeal
+        for _, child in ipairs(char:GetChildren()) do
+            local name = child.Name
+            if Meals[name] then
+                heldMeal = name
+            elseif not heldItem and (child:IsA("Tool") or isItemName(name, hotbarNames)) then
+                heldItem = name
+            end
+        end
+        return heldItem, heldMeal
     end
-    hookCharacter(Player.Character)
-    U.Signal(Player.CharacterAdded:Connect(hookCharacter))
 
     ------------------------------------------------------------------
     -- Hunger (Bar gecacht), nil = Bar nicht gefunden
@@ -138,56 +176,48 @@ return function(ctx)
         return nil
     end
 
+    -- erste Mahlzeit im Inventory (sonst die, die gerade gehalten wird): Instanz, Name
+    local function findMeal()
+        local inventory = Player:FindFirstChild("Inventory")
+        if inventory then
+            for _, item in ipairs(inventory:GetChildren()) do
+                if Meals[item.Name] then return item, item.Name end
+            end
+        end
+        local char = Player.Character
+        if char then
+            for _, item in ipairs(char:GetChildren()) do
+                if Meals[item.Name] then return item, item.Name end
+            end
+        end
+        return nil, nil
+    end
+
     ------------------------------------------------------------------
     -- Essen
     ------------------------------------------------------------------
-    local function EatMeal()
-        if eating then return end
-        if tick() - lastEatTime < 1.5 then return end -- Schutz: min. 1,5 s zwischen zwei Essvorgängen
+    local function restoreEquip(previousItem)
+        task.wait(0.15)
+        local char = Player.Character
+        if not char then return end
 
-        local names = getHotbarNames()
-        local mealSlot, mealName = findMealSlot(names)
-        if not mealSlot then U.Log("Eat", "keine Mahlzeit in der Hotbar") return end
-
-        local previousItem = lastKnownEquippedItem
-        U.Log("Eat", "esse", mealName, "| vorher gehalten:", previousItem or "nichts")
-        eating = true
-        lastEatTime = tick()
-
-        SelectHotbarSlot(mealSlot)
-        task.wait(0.20)
-
-        local Camera = Workspace.CurrentCamera
-        if Camera then
-            local size = Camera.ViewportSize
-            local cornerX, cornerY = size.X - 5, size.Y - 5
-            pcall(function()
-                VirtualInputManager:SendMouseButtonEvent(cornerX, cornerY, 0, true, game, 0)
-                task.wait(0.05)
-                VirtualInputManager:SendMouseButtonEvent(cornerX, cornerY, 0, false, game, 0)
-            end)
-        end
-
-        task.wait(0.40)
+        local _, heldMeal = getHeld()
 
         if previousItem then
-            task.wait(0.10)
-            local newSlot = findSlot(getHotbarNames(), previousItem)
-            if newSlot then
-                SelectHotbarSlot(newSlot)
-                task.wait(0.15)
-                local Character = Player.Character
-                if Character and not Character:FindFirstChild(previousItem) then
-                    local again = findSlot(getHotbarNames(), previousItem)
-                    SelectHotbarSlot(again)
+            -- vorheriges Item wieder ausrüsten (bis zu 3 Versuche, mit Prüfung)
+            for _ = 1, 3 do
+                if char:FindFirstChild(previousItem) then return end
+                local slot = findSlot(getHotbarNames(), previousItem)
+                if not slot then
+                    U.Log("Eat", "vorheriges Item nicht in der Hotbar:", previousItem)
+                    return
                 end
+                SelectHotbarSlot(slot)
+                task.wait(0.25)
             end
-        else
-            task.wait(0.10)
-            local newMealSlot = findMealSlot(getHotbarNames())
-            if newMealSlot then
-                SelectHotbarSlot(newMealSlot) -- erneut wählen = ablegen
-            elseif UnequipHandle then
+        elseif heldMeal then
+            -- vorher nichts gehalten -> Mahlzeit ablegen
+            if UnequipHandle then
                 pcall(function()
                     if UnequipHandle:IsA("RemoteFunction") then
                         UnequipHandle:InvokeServer()
@@ -195,8 +225,39 @@ return function(ctx)
                         UnequipHandle:FireServer()
                     end
                 end)
+            else
+                local slot = findSlot(getHotbarNames(), heldMeal)
+                SelectHotbarSlot(slot) -- erneut wählen = ablegen
             end
         end
+    end
+
+    local function EatMeal()
+        if eating then return end
+        if tick() - lastEatTime < 1.5 then return end -- Schutz: min. 1,5 s zwischen zwei Essvorgängen
+
+        local item, mealName = findMeal()
+        if not item then U.Log("Eat", "keine Mahlzeit im Inventory") return end
+
+        if not getEatRemote() then
+            if not warnedRemote then
+                warnedRemote = true
+                Library:Notify("Auto Eat: Remote '" .. EAT_REMOTE_NAME .. "' nicht gefunden", 6)
+            end
+            return
+        end
+
+        -- Vorher gehaltenes Item JETZT aus dem Character lesen
+        local previousItem = getHeld()
+        U.Log("Eat", "esse", mealName, "| vorher gehalten:", previousItem or "nichts")
+
+        eating = true
+        lastEatTime = tick()
+
+        fireEat(item, mealName)
+        task.wait(0.40)
+
+        restoreEquip(previousItem)
 
         task.wait(0.20)
         eating = false

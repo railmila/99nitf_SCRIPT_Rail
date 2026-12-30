@@ -9,7 +9,7 @@ return function(ctx)
     local ScrapItems = {
         ["Broken Fan"] = true, ["Bolt"] = true, ["Sheet Metal"] = true, ["Tyre"] = true,
         ["Metal Chair"] = true, ["Old Car Engine"] = true, ["Broken Microwave"] = true,
-        ["Old Radio"] = true,
+        ["Old Radio"] = true, ["Cultist Prototype"] = true,
     }
 
     local function AutoScrapItems()
