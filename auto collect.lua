@@ -1,5 +1,6 @@
--- 99 Nights Hub | Modul: Auto Collect Mahlzeiten v4 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Collect Mahlzeiten v5 (Luau, Obsidian UI)
 -- Aus CollectStewRemote des Original-Scripts. Braucht das Core-Modul.
+-- Änderungen v5: lässt fremde Anteile von Auto Share Stew liegen (U.MealAllowed); Option "Nur in meiner Nähe".
 -- Änderungen v4: sammelt jetzt Stew, Pumpkin Soup und Steak Dinner (Priorität in dieser Reihenfolge),
 -- Items kommen aus dem Core-Index (kein GetChildren auf Workspace.Items).
 -- Ablauf: Mahlzeit greifen -> in die Hotbar legen -> loslassen (ohne Teleport).
@@ -42,8 +43,29 @@ return function(ctx)
         end
     end
 
+    local function isNear(meal)
+        local t = Toggles.CollectNearOnly
+        if not (t and t.Value) then return true end
+        local char = game:GetService("Players").LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local cf = U.CFrameOf(meal)
+        return root ~= nil and cf ~= nil and (cf.Position - root.Position).Magnitude <= Options.CollectRadius.Value
+    end
+
+    -- erste erlaubte Mahlzeit in der Reihenfolge von U.MealOrder
+    local function nextMeal()
+        for _, name in ipairs(U.MealOrder) do
+            local meals, n = U.Collect({ [name] = true })
+            for i = 1, n do
+                local meal = meals[i]
+                if (not U.MealAllowed or U.MealAllowed(meal)) and isNear(meal) then return meal end
+            end
+        end
+        return nil
+    end
+
     local function step()
-        local meal = U.FirstItem(U.MealOrder)
+        local meal = nextMeal()
         if not meal then return end
         U.Log("Collect", "sammle", meal.Name)
         CollectMealRemote(meal)
@@ -58,5 +80,11 @@ return function(ctx)
         Callback = function(v) if v then start() end end,
     })
     Box:AddSlider("CollectDelay", { Text = "Pause", Default = 0.4, Min = 0.1, Max = 5, Rounding = 1, Suffix = "s" })
+    Box:AddToggle("CollectNearOnly", {
+        Text = "Nur in meiner Nähe",
+        Default = false,
+        Tooltip = "Für Mitspieler, wenn jemand anderes Auto Share Stew nutzt: sammelt nur, was vor dir liegt",
+    })
+    Box:AddSlider("CollectRadius", { Text = "Radius", Default = 10, Min = 4, Max = 50, Rounding = 0, Suffix = " studs" })
     Box:AddButton({ Text = "Einmal ausführen", Func = function() task.spawn(function() pcall(step) end) end })
 end
