@@ -1,4 +1,7 @@
--- 99 Nights Hub | Modul: Auto Cook v7.1 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Cook v8 (Luau, Obsidian UI)
+-- v8: Positionen aller Stationen speichern und sperren. Ist die Sperre an, geht das Essen immer an die gespeicherten
+--     Stellen, egal ob eine Station inzwischen woanders steht oder nicht geladen ist. Gilt für den aktuellen Server
+--     und übersteht dort Modul-Reload und Neustart des Hubs (Datei 99NightsHub/cook-positions.json).
 -- v7.1: alle Wartezeiten pro Stationsart (Chefs Station / Crock Pot) einstellbar: Kochzeit, Abhol-Wartezeit,
 --       Pause nach 3 nicht angenommenen Füllungen (das war das "kocht 30s"). Status-Text unterscheidet die Fälle.
 -- Braucht das Core-Modul. Zusammenspiel mit "Silent Auto-Collect" (Stew / Suppe / Steak).
@@ -118,7 +121,50 @@ return function(ctx)
         return found
     end
 
+    -- gespeicherte Stationen: gleiche Form wie oben, inst ist aber nur ein Platzhalter für die Timer
+    local LOCK_FILE = "99NightsHub/cook-positions.json"
+    local HttpService = game:GetService("HttpService")
+    local saved = {}
+
+    local function savedEntry(kind, pos)
+        return { inst = { Parent = true }, kind = kind, pos = pos }
+    end
+
+    local function lockOn()
+        local t = Toggles.CookLockPositions
+        return t ~= nil and t.Value == true
+    end
+
+    local function writeSaved()
+        if type(writefile) ~= "function" then return end
+        local list = {}
+        for i, st in ipairs(saved) do
+            list[i] = { kind = st.kind, x = st.pos.X, y = st.pos.Y, z = st.pos.Z }
+        end
+        local ok, err = pcall(function()
+            writefile(LOCK_FILE, HttpService:JSONEncode({ job = game.JobId, stations = list }))
+        end)
+        if not ok then U.Log("Cook", "Positionen nicht in Datei gespeichert:", err) end
+    end
+
+    -- nur Positionen aus genau diesem Server übernehmen
+    pcall(function()
+        if type(readfile) ~= "function" or not isfile(LOCK_FILE) then return end
+        local data = HttpService:JSONDecode(readfile(LOCK_FILE))
+        if data.job ~= game.JobId then return end
+        local list = {}
+        for _, e in ipairs(data.stations) do
+            list[#list + 1] = savedEntry(e.kind, Vector3.new(e.x, e.y, e.z))
+        end
+        saved = list
+    end)
+
     local function getStations()
+        if lockOn() and #saved > 0 then
+            stations = saved
+            stationsAt = -math.huge -- nach dem Entsperren sofort neu suchen
+            return stations
+        end
         if os.clock() - stationsAt > 5 then
             stations = scanStations()
             stationsAt = os.clock()
@@ -135,6 +181,25 @@ return function(ctx)
     local sentAt = setmetatable({}, weak)      -- Item -> os.clock() der letzten Sendung
     local failStreak = setmetatable({}, weak)  -- Station -> Anzahl nicht angenommener Füllungen in Folge
     local verified = false                     -- wurde schon einmal erkannt, dass Zutaten angenommen werden?
+
+    local function savePositions()
+        local found = scanStations()
+        if #found == 0 then
+            Library:Notify("Auto Cook: keine Kochstation gefunden, nichts gespeichert", 5)
+            return
+        end
+        local list, chef, pot = {}, 0, 0
+        for i, st in ipairs(found) do
+            local entry = savedEntry(st.kind, st.pos)
+            nextAt[entry.inst] = nextAt[st.inst] -- laufende Kochzeit übernehmen
+            producedAt[entry.inst] = producedAt[st.inst]
+            list[i] = entry
+            if st.kind == "chef" then chef += 1 else pot += 1 end
+        end
+        saved = list
+        writeSaved()
+        Library:Notify(string.format("Auto Cook: gespeichert: %d Chefs Station(s), %d Crock Pot(s)", chef, pot), 5)
+    end
 
     local function intervalFor(kind) -- Kochzeit
         if kind == "chef" then return Options.CookChefInterval.Value end
@@ -311,6 +376,9 @@ return function(ctx)
         end
 
         local text = describe(list, os.clock())
+        if lockOn() then
+            text = (#saved > 0 and "[Positionen gesperrt] " or "[Sperre an, aber nichts gespeichert] ") .. text
+        end
         if #due > 0 and used == 0 then
             text = text .. string.format("\nzu wenig Items: %d/%d", #free, INGREDIENTS)
         end
@@ -332,6 +400,12 @@ return function(ctx)
         Text = "Erst füllen, wenn Mahlzeit abgeholt",
         Default = true,
         Tooltip = "Wartet, bis die fertige Mahlzeit (Stew/Suppe/Steak) an der Station weg ist, z. B. durch Silent Auto-Collect. Nach der eingestellten Wartezeit wird trotzdem gefüllt.",
+    })
+    Box:AddButton({ Text = "Positionen der Stationen speichern", Func = savePositions })
+    Box:AddToggle("CookLockPositions", {
+        Text = "Gespeicherte Positionen benutzen (Lock)",
+        Default = false,
+        Tooltip = "An: Essen geht immer an die gespeicherten Stellen, auch wenn eine Station umgestellt wurde. Ist nichts gespeichert, werden die aktuellen Positionen benutzt",
     })
     Box:AddDropdown("CookFoods", {
         Text = "Verfügbare Items",
