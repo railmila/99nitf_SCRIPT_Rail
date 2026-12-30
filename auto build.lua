@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Auto Build v1 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Build v2 (Luau, Obsidian UI)
 -- Braucht das Core-Modul.
 -- Kauft die Base in fester Reihenfolge und stellt alles an deine gespeicherten Plätze.
 --
@@ -7,18 +7,20 @@
 --   Preise, Stufe und SoldOut stehen in ReplicatedStorage["Crafting Table"], Material in Map.Campground
 --   Gebaute Teile liegen in workspace.Structures und tragen CraftedFrom = <Rezeptname>
 --   Die Crafting Benches sind reine Käufe, alles andere muss hingestellt werden
--- Nicht bekannt: die Argumente von RequestPlaceStructure. Darum nimmt "Layout aufnehmen" beim Bauen von Hand
---   für jedes Teil den Aufruf mit Position auf (99NightsHub/build-layout.json). Danach baut das Modul damit
---   in jeder Runde. Ohne gespeicherten Platz wird ein Teil nicht gekauft, damit kein Material verloren geht.
+-- Die Plätze und die Argumente von RequestPlaceStructure kommen aus dem Platz-Recorder (eigenes Script):
+--   einmal alles von Hand bauen, er schreibt 99NightsHub/build-layout.json. Ohne gespeicherten Platz wird ein
+--   Teil nicht gekauft, damit kein Material verloren geht.
+-- Jeder Platz wird vor dem Bauen an die aktuelle Welt angepasst: Lage und Drehung des Lagers (Lagerfeuer +
+--   Richtung zur Crafting Bench) und Bodenhöhe.
 
 return function(ctx)
-    local Library, Options, Toggles = ctx.Library, ctx.Options, ctx.Toggles
+    local Library = ctx.Library
     local HttpService = game:GetService("HttpService")
     local Players = game:GetService("Players")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
     local Player = Players.LocalPlayer
     local U = ctx.Util
-    if not (U and U.Loop and U.CFrameOf and U.RegisterCleanup and U.GetCampfireCFrame) then
+    if not (U and U.Loop and U.CFrameOf and U.GetCampfireCFrame) then
         Library:Notify("Auto Build: Core-Modul fehlt oder ist zu alt", 5)
         return
     end
@@ -57,8 +59,9 @@ return function(ctx)
     local PLACE_WAIT = 4       -- s, bis das Teil in workspace.Structures stehen muss
     local MAX_FAILS = 3        -- danach überspringen; ist das Teil schon bezahlt, stoppt alles
     local SAME_SPOT = 2        -- studs, gleicher Platz
+    local NEAR_SPOT = 30       -- studs, so nah am Teil gilt ein Wert im Aufruf als Position
+    local MAX_LIFT = 15        -- studs, größere Höhenunterschiede sind ein Messfehler
     local MAX_FIRE_DIST = 200  -- studs, weiter weg könnten Gebäude ungeladen sein und doppelt gekauft werden
-    local RECORD_WINDOW = 5    -- s zwischen Aufruf und neuem Gebäude beim Aufnehmen
 
     local planByName = {}
     for _, item in ipairs(PLAN) do planByName[item.name] = item end
@@ -67,7 +70,7 @@ return function(ctx)
     local env = (getgenv and getgenv()) or _G
     local state = env.__99Nights_Build
     if not state then
-        state = { installed = false }
+        state = {}
         env.__99Nights_Build = state
     end
     if state.jobId ~= game.JobId then
@@ -76,7 +79,7 @@ return function(ctx)
         state.pending = {}  -- [name] = true: bezahlt, steht aber noch nicht
     end
 
-    local layout = {}       -- [name] = { { pos = {x,y,z}, args = {...}, n = Anzahl }, ... }
+    local layout = {}       -- [name] = { { pos, args, n, ref = Lager bei der Aufnahme, ground = Bodenhöhe }, ... }
     local fails = {}
     local halted = false    -- gekauftes Teil ließ sich nicht hinstellen: nichts Weiteres kaufen
     local lastResult = "-"
@@ -85,70 +88,87 @@ return function(ctx)
     ------------------------------------------------------------------
     -- Datei
     ------------------------------------------------------------------
-    local function saveLayout()
-        if type(writefile) ~= "function" then return false end
-        return (pcall(function()
-            if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder("99NightsHub") then
-                makefolder("99NightsHub")
+    local function loadLayout()
+        pcall(function()
+            if type(readfile) ~= "function" or not isfile(FILE) then return end
+            local data = HttpService:JSONDecode(readfile(FILE))
+            table.clear(layout)
+            for name, spots in pairs(data) do
+                if planByName[name] and type(spots) == "table" then layout[name] = spots end
             end
-            writefile(FILE, HttpService:JSONEncode(layout))
-        end))
+        end)
     end
-
-    pcall(function()
-        if type(readfile) ~= "function" or not isfile(FILE) then return end
-        local data = HttpService:JSONDecode(readfile(FILE))
-        for name, spots in pairs(data) do
-            if planByName[name] and type(spots) == "table" then layout[name] = spots end
-        end
-    end)
+    loadLayout()
 
     ------------------------------------------------------------------
-    -- Argumente speicherbar machen und wieder auflösen
-    -- encode läuft im Hook: nur Eigenschaften lesen und Funktionen mit Punkt aufrufen, keine Methoden mit ":",
-    -- sonst geht dem Spiel der Name des laufenden Aufrufs verloren
+    -- Ausrichten
     ------------------------------------------------------------------
-    local function encode(value, depth)
-        local kind = typeof(value)
-        if kind == "nil" then return { t = "nil" } end
-        if kind == "string" or kind == "number" or kind == "boolean" then return { t = "value", v = value } end
-        if kind == "Vector3" then return { t = "v3", v = { value.X, value.Y, value.Z } } end
-        if kind == "Vector2" then return { t = "v2", v = { value.X, value.Y } } end
-        if kind == "CFrame" then return { t = "cf", v = { value.GetComponents(value) } } end
-        if kind == "EnumItem" then return { t = "enum", v = { tostring(value.EnumType), value.Name } } end
-        if kind == "Instance" then
-            local path, object, character = {}, value, Player.Character
-            while object and object ~= game do
-                if object == Player then return { t = "path", root = "player", v = path } end
-                if character and object == character then return { t = "path", root = "character", v = path } end
-                table.insert(path, 1, object.Name)
-                object = object.Parent
-            end
-            -- ohne Parent existiert das Objekt nur lokal, beim Server kommt nil an
-            if not object then return { t = "nil" } end
-            return { t = "path", root = "game", v = path }
-        end
-        if kind == "table" and depth < 5 then
-            local list = {}
-            for key, entry in pairs(value) do
-                local k, v = encode(key, depth + 1), encode(entry, depth + 1)
-                if k.t == "unknown" then return k end
-                if v.t == "unknown" then return v end
-                list[#list + 1] = { k, v }
-            end
-            return { t = "table", v = list }
-        end
-        return { t = "unknown", v = kind }
+    -- Bezugspunkt der Welt: Mitte = Lagerfeuer, Blickrichtung = Crafting Bench. Beide stehen fest im Lager.
+    local function getReference()
+        local map = workspace:FindFirstChild("Map")
+        local camp = map and map:FindFirstChild("Campground")
+        local fire = camp and camp:FindFirstChild("MainFire")
+        local bench = camp and camp:FindFirstChild("CraftingBench")
+        fire = fire and fire:FindFirstChild("InnerTouchZone")
+        bench = bench and bench:FindFirstChild("TouchZone")
+        if not (fire and bench) then return nil end
+        local a, b = fire.Position, bench.Position
+        local origin = Vector3.new(a.X, b.Y, a.Z)
+        if (b - origin).Magnitude < 1 then return nil end
+        return CFrame.lookAt(origin, b)
     end
 
+    -- Höhe des Bodens an dieser Stelle (nur Map.Ground, also ohne Bäume, Gebäude und Spieler)
+    local function groundHeight(position)
+        local map = workspace:FindFirstChild("Map")
+        local ground = map and map:FindFirstChild("Ground")
+        if not ground then return nil end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Include
+        params.FilterDescendantsInstances = { ground }
+        local hit = workspace:Raycast(position + Vector3.new(0, 40, 0), Vector3.new(0, -120, 0), params)
+        return hit and hit.Position.Y or nil
+    end
+
+    -- Verschiebung + Drehung von der Welt der Aufnahme in diese Welt
+    local function worldShift(spot)
+        local now = spot.ref and getReference()
+        local shift = now and now * CFrame.new(table.unpack(spot.ref)):Inverse() or CFrame.new()
+        local at = shift * Vector3.new(spot.pos[1], spot.pos[2], spot.pos[3])
+        local ground = spot.ground and groundHeight(at)
+        local lift = ground and ground - spot.ground or 0
+        if math.abs(lift) > MAX_LIFT then lift = 0 end
+        return CFrame.new(0, lift, 0) * shift
+    end
+
+    local function spotPosition(spot)
+        return worldShift(spot) * Vector3.new(spot.pos[1], spot.pos[2], spot.pos[3])
+    end
+
+    ------------------------------------------------------------------
+    -- Gespeicherte Argumente auflösen, Positionen und Drehungen werden mit shift ausgerichtet
+    ------------------------------------------------------------------
     -- Rückgabe: ok, Wert (oder bei Fehler der Name des fehlenden Objekts)
-    local function decode(entry)
+    local function decode(entry, shift, spot)
         local t, v = entry.t, entry.v
         if t == "nil" then return true, nil end
         if t == "value" then return true, v end
-        if t == "v3" then return true, Vector3.new(v[1], v[2], v[3]) end
+        if t == "v3" then
+            local value = Vector3.new(v[1], v[2], v[3])
+            if value.Magnitude <= 1.01 then return true, shift:VectorToWorldSpace(value) end -- Richtung
+            local near = (value - Vector3.new(spot.pos[1], spot.pos[2], spot.pos[3])).Magnitude <= NEAR_SPOT
+            return true, near and shift * value or value -- alles weiter weg ist keine Position des Teils
+        end
         if t == "v2" then return true, Vector2.new(v[1], v[2]) end
-        if t == "cf" then return true, CFrame.new(table.unpack(v)) end
+        if t == "cf" then
+            local value = CFrame.new(table.unpack(v))
+            -- reine Drehung ohne Position (zuerst prüfen: Teile können nah am Nullpunkt stehen)
+            if value.Position.Magnitude < 0.01 then return true, shift.Rotation * value end
+            if (value.Position - Vector3.new(spot.pos[1], spot.pos[2], spot.pos[3])).Magnitude <= NEAR_SPOT then
+                return true, shift * value
+            end
+            return true, value
+        end
         if t == "enum" then return true, Enum[(string.gsub(v[1], "^Enum%.", ""))][v[2]] end
         if t == "path" then
             local object = game
@@ -163,9 +183,9 @@ return function(ctx)
         if t == "table" then
             local result = {}
             for _, pair in ipairs(v) do
-                local okKey, key = decode(pair[1])
+                local okKey, key = decode(pair[1], shift, spot)
                 if not okKey then return false, key end
-                local okValue, value = decode(pair[2])
+                local okValue, value = decode(pair[2], shift, spot)
                 if not okValue then return false, value end
                 result[key] = value
             end
@@ -241,12 +261,12 @@ return function(ctx)
     local function freeSpot(item)
         local spots = layout[item.name]
         if not spots or #spots == 0 then return nil end
-        local taken = {}
+        local taken, places = {}, {}
+        for i, spot in ipairs(spots) do places[i] = spotPosition(spot) end
         for _, model in ipairs(getBuilt(item.name)) do
             local cf = U.CFrameOf(model)
-            for i, spot in ipairs(spots) do
-                local at = spot.pos
-                if cf and not taken[i] and (cf.Position - Vector3.new(at[1], at[2], at[3])).Magnitude <= SAME_SPOT then
+            for i, at in ipairs(places) do
+                if cf and not taken[i] and (cf.Position - at).Magnitude <= SAME_SPOT then
                     taken[i] = true
                     break
                 end
@@ -316,10 +336,11 @@ return function(ctx)
         local remote = ReplicatedStorage:FindFirstChild("RequestPlaceStructure", true)
         if not remote then return false, "RequestPlaceStructure nicht gefunden" end
         local args, lost = { n = spot.n }, nil
+        local shift = worldShift(spot)
         -- das gekaufte Teil kann etwas später im Inventar ankommen
         local ready = waitFor(BUY_WAIT, function()
             for i = 1, spot.n do
-                local ok, value = decode(spot.args[i])
+                local ok, value = decode(spot.args[i], shift, spot)
                 if not ok then lost = value return false end
                 args[i] = value
             end
@@ -399,7 +420,6 @@ return function(ctx)
     end
 
     local function step()
-        if Toggles.AutoBuildRecord.Value then show("Pause: Layout wird aufgenommen") return end
         if halted then show("GESTOPPT, zum Weitermachen aus- und einschalten\n" .. lastResult) return end
         if not getTable() then show("Rezepte nicht gefunden") return end
         if not nearFire() then show("Pause: zu weit vom Lagerfeuer weg") return end
@@ -429,122 +449,20 @@ return function(ctx)
     end
 
     ------------------------------------------------------------------
-    -- Layout aufnehmen (ein Hook pro Sitzung; er merkt sich nur den Aufruf und ändert nichts)
-    ------------------------------------------------------------------
-    state.remote = ReplicatedStorage:FindFirstChild("RequestPlaceStructure", true)
-    state.encode = encode
-    state.call = nil
-    state.recording = false
-    if not state.installed and type(hookmetamethod) == "function" and type(newcclosure) == "function"
-        and type(getnamecallmethod) == "function" then
-        state.installed = pcall(function()
-            local old
-            old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-                if state.recording and state.remote and self == state.remote
-                    and not (checkcaller and checkcaller()) then
-                    local method = getnamecallmethod()
-                    if method == "InvokeServer" or method == "FireServer" then
-                        local packed = table.pack(...)
-                        pcall(function()
-                            local args = {}
-                            for i = 1, packed.n do args[i] = state.encode(packed[i], 0) end
-                            state.call = { args = args, n = packed.n, at = os.clock() }
-                        end)
-                        if setnamecallmethod then setnamecallmethod(method) end
-                    end
-                end
-                return old(self, ...)
-            end))
-        end)
-    end
-
-    local function hasUnknown(entry)
-        if entry.t == "unknown" then return entry.v end
-        if entry.t == "table" then
-            for _, pair in ipairs(entry.v) do
-                local kind = hasUnknown(pair[1]) or hasUnknown(pair[2])
-                if kind then return kind end
-            end
-        end
-        return nil
-    end
-
-    local function record(model)
-        local call = state.call
-        waitFor(2, function() return model:GetAttribute("CraftedFrom") ~= nil or model.Parent == nil end)
-        local item = planByName[model:GetAttribute("CraftedFrom")]
-        if not item or model.Parent == nil then return end
-        local builder = model:GetAttribute("BuiltBy")
-        if builder ~= nil and tostring(builder) ~= tostring(Player.UserId) then return end
-        if not call or os.clock() - call.at > RECORD_WINDOW then
-            Library:Notify("Auto Build: Aufruf für " .. item.name .. " nicht gesehen, Platz nicht gespeichert", 8)
-            return
-        end
-        for i = 1, call.n do
-            local kind = hasUnknown(call.args[i])
-            if kind then
-                Library:Notify("Auto Build: Argument vom Typ " .. kind .. " kann nicht gespeichert werden", 8)
-                return
-            end
-        end
-        if state.call == call then state.call = nil end
-        task.wait(0.3)
-        local cf = U.CFrameOf(model)
-        if not cf then return end
-        local spots = layout[item.name] or {}
-        layout[item.name] = spots
-        table.insert(spots, { pos = { cf.Position.X, cf.Position.Y, cf.Position.Z }, args = call.args, n = call.n })
-        while #spots > item.need do table.remove(spots, 1) end
-        local saved = saveLayout()
-        lastResult = string.format("Platz für %s gespeichert (%d/%d)", item.name, #spots, item.need)
-        Library:Notify("Auto Build: " .. lastResult .. (saved and "" or ", aber nur bis zum Neustart"), 5)
-        show(lastResult)
-    end
-
-    local connection
-    local function stopRecording()
-        state.recording = false
-        if connection then connection:Disconnect() connection = nil end
-    end
-    U.RegisterCleanup(stopRecording)
-
-    local function startRecording()
-        stopRecording()
-        if not state.installed then
-            Library:Notify("Auto Build: Executor kann den Aufruf nicht mitlesen (hookmetamethod fehlt)", 8)
-            return
-        end
-        local structures = workspace:FindFirstChild("Structures")
-        if not structures or not state.remote then
-            Library:Notify("Auto Build: Structures oder RequestPlaceStructure nicht gefunden", 8)
-            return
-        end
-        state.call = nil
-        state.recording = true
-        connection = structures.ChildAdded:Connect(function(model) task.spawn(record, model) end)
-        show("Aufnahme läuft: jetzt alles von Hand bauen")
-    end
-
-    ------------------------------------------------------------------
     -- UI
     ------------------------------------------------------------------
     local start = U.Loop("AutoBuild", function() return 1 end, step)
 
     local Box = (ctx.Tabs.Survival or ctx.Tabs.Main):AddRightGroupbox("Auto Build")
-    Box:AddToggle("AutoBuildRecord", {
-        Text = "Layout aufnehmen",
-        Default = false,
-        Tooltip = "Einschalten und die Base einmal von Hand bauen. Jedes Teil wird mit seinem Platz gespeichert",
-        Callback = function(v) if v then startRecording() else stopRecording() end end,
-    })
     Box:AddToggle("AutoBuild", {
         Text = "Auto Buy + Auto Place",
         Default = false,
-        Tooltip = "Kauft der Reihe nach vom Old Bed bis zum Recycler. Teile ohne gespeicherten Platz werden ausgelassen",
+        Tooltip = "Kauft der Reihe nach vom Old Bed bis zum Recycler. Plätze kommen aus dem Platz-Recorder",
         Callback = function(v)
             if v then
                 table.clear(fails)
                 halted = false
+                loadLayout()
                 start()
             end
         end,
