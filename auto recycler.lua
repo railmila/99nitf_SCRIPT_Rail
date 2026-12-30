@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Auto Recycler v2 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Recycler v3 (Luau, Obsidian UI)
 -- Braucht das Core-Modul und einen gebauten Recycler.
 -- Wandelt Gems of the Forest automatisch in Cultist Gems um (Nachschub für Auto Night Skip).
 --
@@ -10,8 +10,8 @@
 --   Einmal von Hand im Recycler-Menü einen Gem of the Forest recyceln. Der Aufruf wird mitgelesen und nur
 --   übernommen, wenn danach wirklich ein Gem of the Forest verbraucht wurde. So kann nie aus Versehen
 --   Cultist Gem -> Scrap wiederholt werden. Gespeichert in 99NightsHub/recycler.json, gilt auch in neuen Runden.
--- v2: vor dem Recyceln stellt sich der Spieler an den Recycler und öffnet ihn per E-Prompt (U.PressPrompt aus Core).
---     Pro Besuch wird so lange recycelt, bis die Grenzwerte erreicht sind, danach geht es zurück.
+-- v3: öffnet den Recycler per E-Prompt, ohne den Spieler zu teleportieren (U.PressPrompt aus Core), und recycelt
+--     dann so lange, bis die Grenzwerte erreicht sind.
 -- Fallen die Cultist Gems beim Recycler heraus, werden sie zum Scrapper gebracht.
 
 return function(ctx)
@@ -19,7 +19,7 @@ return function(ctx)
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
     local HttpService = game:GetService("HttpService")
     local U = ctx.Util
-    if not (U and U.Loop and U.Collect and U.PressPrompt) then
+    if not (U and U.Loop and U.Collect and U.DistanceTo) then
         Library:Notify("Auto Recycler: Core-Modul fehlt oder ist zu alt", 5)
         return
     end
@@ -181,7 +181,7 @@ return function(ctx)
 
     local function registerFail(text)
         fails += 1
-        lastResult = text .. " (" .. fails .. "/" .. MAX_FAILS .. ")"
+        lastResult = text .. string.format(", %d studs entfernt", math.floor(U.DistanceTo(getMachine()) or -1)) .. " (" .. fails .. "/" .. MAX_FAILS .. ")"
         if fails >= MAX_FAILS then
             blocked = true
             lastResult = "gestoppt: " .. text .. ". Neu anlernen oder Toggle aus/an"
@@ -242,7 +242,6 @@ return function(ctx)
         elseif learned then
             if wanted() then
                 local pressed, note = U.PressPrompt(getMachine(), {
-                    teleport = Toggles.RecycleTeleport.Value,
                     after = function()
                         task.wait(0.5) -- Menü öffnen lassen
                         while wanted() and recycleOnce() do
@@ -253,7 +252,7 @@ return function(ctx)
                     end,
                 })
                 if not pressed then
-                    if string.find(note, "zu weit weg", 1, true) or string.find(note, "läuft gerade", 1, true) then
+                    if string.find(note, "läuft gerade", 1, true) then
                         lastResult = note
                     else
                         registerFail(note)
@@ -283,11 +282,6 @@ return function(ctx)
                 run()
             end
         end,
-    })
-    Box:AddToggle("RecycleTeleport", {
-        Text = "Kurz zum Recycler teleportieren",
-        Default = true,
-        Tooltip = "Nötig, damit E gedrückt werden kann, wenn du weiter weg bist. Danach geht es zurück an die alte Stelle",
     })
     Box:AddSlider("RecycleBelow", { Text = "Nur bei weniger Cultist Gems als", Default = 10, Min = 1, Max = 100, Rounding = 0 })
     Box:AddSlider("RecycleKeep", { Text = "Gems of the Forest behalten", Default = 0, Min = 0, Max = 20, Rounding = 0 })

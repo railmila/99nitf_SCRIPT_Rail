@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Auto Night Skip v2 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Night Skip v3 (Luau, Obsidian UI)
 -- Braucht das Core-Modul und einen gebauten Temporal Accelerometer.
 -- Löst die Maschine pro Tag einmal aus, X Sekunden bevor die Nacht startet.
 --
@@ -7,16 +7,17 @@
 --   Maschine: Kind von workspace.Structures mit Attribut Interaction = "NightSkipMachine"
 --   Remote:   RequestActivateNightSkipMachine (RemoteEvent)
 --   Gems:     workspace.Map.Campground, Attribut TotalGems
--- v2: stellt den Spieler vor die Maschine und drückt den E-Prompt (U.PressPrompt aus Core), danach geht es zurück.
+-- v3: löst den E-Prompt der Maschine aus, ohne den Spieler zu teleportieren (U.PressPrompt aus Core).
 --     Der Remote allein wird nur noch geschickt, wenn sich der Prompt nicht drücken lässt.
--- Pro Tag gibt es höchstens einen automatischen Versuch, damit keine Gems doppelt verbraucht werden.
+-- Pro Tag gibt es einen automatischen Versuch, damit keine Gems doppelt verbraucht werden. Nur wenn der aus der
+-- Ferne kam und das Spiel nicht reagiert hat, folgt ein zweiter, sobald du selbst an der Maschine stehst.
 -- Ob es geklappt hat, zeigt der Tageswechsel: neuer Tag ohne Nacht = übersprungen.
 
 return function(ctx)
     local Library, Options, Toggles = ctx.Library, ctx.Options, ctx.Toggles
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
     local U = ctx.Util
-    if not (U and U.Loop and U.PressPrompt) then
+    if not (U and U.Loop and U.DistanceTo) then
         Library:Notify("Auto Night Skip: Core-Modul fehlt oder ist zu alt", 5)
         return
     end
@@ -25,7 +26,9 @@ return function(ctx)
     local REACTION_TIME = 3     -- s, so lange wird auf eine Reaktion des Spiels gewartet
     local NIGHT_CONFIRM = 8     -- s Nacht am Stück = Nacht wurde nicht übersprungen
 
+    local NEAR = 12             -- studs, bis hier gilt man als "an der Maschine"
     local triedDay = nil        -- Tag, an dem zuletzt ausgelöst wurde
+    local retryNear = false     -- letzter Versuch kam aus der Ferne und blieb ohne Reaktion
     local pending = nil         -- { day, method } bis zum Tageswechsel
     local nightSince = nil
     local skipped, failed = 0, 0
@@ -100,10 +103,10 @@ return function(ctx)
         local ok, sent = pcall(function()
             local day = dayKey()
             local before = signature(machine)
+            local distance = U.DistanceTo(machine) or math.huge
             local any, method, reacted = false, nil, false
 
             local pressed, note = U.PressPrompt(machine, {
-                teleport = Toggles.NightSkipTeleport.Value,
                 reacted = function() return dayKey() ~= day or signature(machine) ~= before end,
             })
             if pressed then
@@ -115,7 +118,9 @@ return function(ctx)
             end
             if any then
                 pending = { day = day, method = method }
-                lastResult = method .. (reacted and ": Spiel hat reagiert" or ": gesendet, keine Reaktion erkannt")
+                retryNear = not reacted and distance > NEAR
+                lastResult = string.format("%s, %d studs entfernt: %s", method, math.floor(distance),
+                    reacted and "Spiel hat reagiert" or "gesendet, keine Reaktion erkannt")
             else
                 lastResult = "weder E-Prompt noch Remote nutzbar"
             end
@@ -155,8 +160,10 @@ return function(ctx)
         local state = workspace:GetAttribute("State")
         local left = tonumber(workspace:GetAttribute("SecondsLeft"))
         local day = dayKey()
-        if state == "Day" and left and left <= Options.NightSkipLead.Value and triedDay ~= day then
-            if activate() then triedDay = day end
+        if state == "Day" and left and left <= Options.NightSkipLead.Value then
+            local due = triedDay ~= day
+            if not due and retryNear then due = (U.DistanceTo(findMachine()) or math.huge) <= NEAR end
+            if due and activate() then triedDay = day end
         end
         U.SetLabel(Status, string.format(
             "%s, noch %ss | Cultist Gems: %s\nübersprungen: %d | nicht geklappt: %d\n%s",
@@ -174,11 +181,6 @@ return function(ctx)
         Callback = function(v) if v then start() end end,
     })
     Box:AddSlider("NightSkipLead", { Text = "Auslösen vor der Nacht", Default = 30, Min = 10, Max = 150, Rounding = 0, Suffix = "s" })
-    Box:AddToggle("NightSkipTeleport", {
-        Text = "Kurz zur Maschine teleportieren",
-        Default = true,
-        Tooltip = "Nötig, damit E gedrückt werden kann, wenn du weiter weg bist. Danach geht es zurück an die alte Stelle",
-    })
     Box:AddButton({ Text = "Jetzt auslösen (Test, kann 1 Gem kosten)", Func = function()
         task.spawn(function()
             local day = dayKey()
