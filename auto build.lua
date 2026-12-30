@@ -1,17 +1,21 @@
--- 99 Nights Hub | Modul: Auto Build v2 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Build v3 (Luau, Obsidian UI)
 -- Braucht das Core-Modul.
--- Kauft die Base in fester Reihenfolge und stellt alles an deine gespeicherten Plätze.
+-- Kauft die Base in fester Reihenfolge, stellt alles hin und zeigt, wie viel Material bis zum Ende noch fehlt.
 --
--- Bekannt aus dem Spiel (Dumps und Recorder, 30.12.2026):
---   Kaufen: CraftItem:InvokeServer(<Rezeptname>)
+-- Gemessen im Spiel (Recorder und Spielcode, 30.12.2026):
+--   Kaufen: CraftItem:InvokeServer(<Rezeptname>), danach liegt ein Blueprint mit CraftedFrom = <Rezeptname> im Inventar
+--   Bauen:  RequestPlaceStructure:InvokeServer(<Blueprint>, { Valid = true, CFrame, Position }, <Drehung>, <PlaceAnywhere>)
+--           Position = Punkt auf dem Boden, CFrame = Position + Bauhöhe + Drehung. Antwort: { Success, Error }
+--           Der Blueprint muss dafür nicht in der Hand sein.
 --   Preise, Stufe und SoldOut stehen in ReplicatedStorage["Crafting Table"], Material in Map.Campground
---   Gebaute Teile liegen in workspace.Structures und tragen CraftedFrom = <Rezeptname>
---   Die Crafting Benches sind reine Käufe, alles andere muss hingestellt werden
--- Die Plätze und die Argumente von RequestPlaceStructure kommen aus dem Platz-Recorder (eigenes Script):
---   einmal alles von Hand bauen, er schreibt 99NightsHub/build-layout.json. Ohne gespeicherten Platz wird ein
---   Teil nicht gekauft, damit kein Material verloren geht.
--- Jeder Platz wird vor dem Bauen an die aktuelle Welt angepasst: Lage und Drehung des Lagers (Lagerfeuer +
---   Richtung zur Crafting Bench) und Bodenhöhe.
+--   Gebaute Teile liegen in workspace.Structures und tragen ebenfalls CraftedFrom
+--   Alles ohne PlaceAnywhere geht nur im Umkreis des Lagerfeuers, der mit dem Feuer wächst
+-- NICHT bekannt: aus welcher Entfernung der Server Kaufen und Bauen erlaubt (gemessen bis 20 studs). Klappt es von
+--   weiter weg nicht, wartet das Modul, bis du näher dran bist.
+-- Blueprints, die schon im Inventar liegen, werden zuerst benutzt und nicht neu gekauft.
+-- Plätze: DEFAULT_SPOTS (aufgenommene Base). Eigene Aufnahmen aus dem Platz-Recorder haben Vorrang.
+-- Jeder Platz wird an die aktuelle Welt angepasst: Lage und Drehung des Lagers (Lagerfeuer + Richtung zur
+--   Crafting Bench) und Bodenhöhe.
 
 return function(ctx)
     local Library = ctx.Library
@@ -25,7 +29,7 @@ return function(ctx)
         return
     end
 
-    -- Reihenfolge von oben nach unten. bench = nur kaufen, stack = darf mehrfach auf demselben Platz stehen
+    -- Reihenfolge von oben nach unten. bench = nur kaufen
     local PLAN = {
         { name = "Old Bed",                need = 1 },
         { name = "Map",                    need = 1 },
@@ -33,7 +37,7 @@ return function(ctx)
         { name = "Compass",                need = 1 },
         { name = "Sun Dial",               need = 1 },
         { name = "Regular Bed",            need = 1 },
-        { name = "Farm Plot",              need = 3, stack = true },
+        { name = "Farm Plot",              need = 3 },
         { name = "Wood Rain Storage",      need = 6 },
         { name = "Crafting Bench 3",       need = 1, bench = 3 },
         { name = "Lightning Rod",          need = 1 },
@@ -58,10 +62,69 @@ return function(ctx)
     local BUY_WAIT = 3         -- s, bis ein Kauf am Material sichtbar sein muss
     local PLACE_WAIT = 4       -- s, bis das Teil in workspace.Structures stehen muss
     local MAX_FAILS = 3        -- danach überspringen; ist das Teil schon bezahlt, stoppt alles
-    local SAME_SPOT = 2        -- studs, gleicher Platz
-    local NEAR_SPOT = 30       -- studs, so nah am Teil gilt ein Wert im Aufruf als Position
+    local SURE_DIST = 20       -- studs, so weit weg hat Bauen nachweislich geklappt
+    local CLOSER = 5           -- studs, so viel näher muss man für den nächsten Versuch sein
+    local RETRY_AFTER = 30     -- s, sonst wird nach dieser Zeit neu versucht
+    local SAME_SPOT = 2        -- studs waagerecht, gleicher Platz
     local MAX_LIFT = 15        -- studs, größere Höhenunterschiede sind ein Messfehler
     local MAX_FIRE_DIST = 200  -- studs, weiter weg könnten Gebäude ungeladen sein und doppelt gekauft werden
+
+    -- Aufgenommene Base: { Boden X, Y, Z, Bauhöhe, Drehung in Grad, fertiges Teil X, Z, PlaceAnywhere }
+    local DEFAULT_REF = CFrame.lookAt(Vector3.new(0, 3.30494, 0), Vector3.new(19.91451, 3.30494, -3.242))
+    local DEFAULT_SPOTS = {
+        ["Sun Dial"] = {
+            { 25.5, 1.00263, 7.5, 2.4121, -45, 25.5, 7.50043, false },
+        },
+        ["Map"] = {
+            { 16.5, 0.99143, 40.5, 6.3, 0, 16.5, 40.5, false },
+        },
+        ["Farm Plot"] = {
+            { -3, 1, -10.5, 1, -90, -3, -10.5, true },
+            { -2.95797, 1, -17.86786, 1, -88.775, -2.95797, -17.86786, true },
+            { -3.12465, 0.99021, -25.66206, 1, -88.775, -3.12465, -25.66206, true },
+        },
+        ["Crock Pot"] = {
+            { 3.19326, 1, -17.98559, 2.1, -91.421, 3.19326, -17.98559, false },
+        },
+        ["Oil Drill"] = {
+            { 36.6484, 1.00263, -15.09691, 13, 115.699, 36.6484, -15.09691, true },
+        },
+        ["Giant Bed"] = {
+            { -18, 1, -12, 2.4, 0, -17.99805, -12.00003, false },
+        },
+        ["Regular Bed"] = {
+            { -18, 1, -16.5, 2.2, 0, -18, -16.5, false },
+        },
+        ["Good Bed"] = {
+            { -18, 0.99021, -21, 2.4, 0, -17.99805, -21, false },
+        },
+        ["Old Bed"] = {
+            { -18, 0.99021, -25.5, 2.2, 0, -18, -25.5, false },
+        },
+        ["Compass"] = {
+            { 25.5, 1.00263, 4.5, 2, 0, 25.5, 4.5, true },
+        },
+        ["Recycler"] = {
+            { 19.5, 1.00263, -10.5, 5.5, -90, 19.5, -10.5, false },
+        },
+        ["Wood Rain Storage"] = {
+            { 12, 1, -12, 5.35, 0, 12, -12, false },
+            { 12, 1, -6, 5.35, -180, 12, -6, false },
+            { 12, 1, 18, 5.35, -90, 12, 18, false },
+            { 6, 1, 18, 5.35, 90, 6, 18, false },
+            { 6, 0.99143, 30, 5.35, 90, 6, 30, false },
+            { 12, 0.99143, 30, 5.35, -90, 12, 30, false },
+        },
+        ["Lightning Rod"] = {
+            { 39, 1.00263, 3, 13.5, -180, 39, 3, false },
+        },
+        ["Biofuel Processor"] = {
+            { -3, 1, 7.5, 3.075, 90, -3, 7.5, false },
+        },
+        ["Temporal Accelerometer"] = {
+            { 12, 1, 1.5, 7.1, 0, 12, 4.14999, false },
+        },
+    }
 
     local planByName = {}
     for _, item in ipairs(PLAN) do planByName[item.name] = item end
@@ -75,28 +138,77 @@ return function(ctx)
     end
     if state.jobId ~= game.JobId then
         state.jobId = game.JobId
-        state.bought = {}   -- [name] = in dieser Runde gekaufte Menge
-        state.pending = {}  -- [name] = true: bezahlt, steht aber noch nicht
+        state.placed = {}   -- [name] = in dieser Runde hingestellte Menge
     end
 
-    local layout = {}       -- [name] = { { pos, args, n, ref = Lager bei der Aufnahme, ground = Bodenhöhe }, ... }
+    local layout = {}       -- [name] = { { position, height, rot, pivot, any, ref }, ... }
+    local used = setmetatable({}, { __mode = "k" }) -- schon verbaute Blueprints
     local fails = {}
+    local retry = {}        -- [name] = { dist, at }: aus dist studs hat es nicht geklappt
     local halted = false    -- gekauftes Teil ließ sich nicht hinstellen: nichts Weiteres kaufen
     local lastResult = "-"
-    local Status
+    local Status, Material
 
     ------------------------------------------------------------------
-    -- Datei
+    -- Plätze laden
     ------------------------------------------------------------------
+    -- Eintrag aus dem Platz-Recorder umrechnen, nil = nicht brauchbar
+    local function fromRecorder(spot)
+        local info = spot.args and spot.args[2]
+        if not (info and info.t == "table" and spot.ref and spot.pos) then return nil end
+        local fields = {}
+        for _, pair in ipairs(info.v) do fields[tostring(pair[1].v)] = pair[2].v end
+        if not (fields.CFrame and fields.Position) then return nil end
+        local cf = CFrame.new(table.unpack(fields.CFrame))
+        local position = Vector3.new(table.unpack(fields.Position))
+        return {
+            position = position,
+            height = cf.Position.Y - position.Y,
+            rot = cf.Rotation,
+            pivot = Vector3.new(spot.pos[1], position.Y, spot.pos[3]),
+            any = spot.args[4] ~= nil and spot.args[4].v == true,
+            ref = CFrame.new(table.unpack(spot.ref)),
+        }
+    end
+
+    local function fromDefault(v)
+        return {
+            position = Vector3.new(v[1], v[2], v[3]),
+            height = v[4],
+            rot = CFrame.Angles(0, math.rad(v[5]), 0),
+            pivot = Vector3.new(v[6], v[2], v[7]),
+            any = v[8],
+            ref = DEFAULT_REF,
+        }
+    end
+
+    local function flatDistance(a, b)
+        return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+    end
+
     local function loadLayout()
+        table.clear(layout)
+        for name in pairs(planByName) do layout[name] = {} end
         pcall(function()
             if type(readfile) ~= "function" or not isfile(FILE) then return end
-            local data = HttpService:JSONDecode(readfile(FILE))
-            table.clear(layout)
-            for name, spots in pairs(data) do
-                if planByName[name] and type(spots) == "table" then layout[name] = spots end
+            for name, spots in pairs(HttpService:JSONDecode(readfile(FILE))) do
+                for _, raw in ipairs(layout[name] and spots or {}) do
+                    local ok, spot = pcall(fromRecorder, raw)
+                    if ok and spot then table.insert(layout[name], spot) end
+                end
             end
         end)
+        -- fehlende Plätze aus der mitgelieferten Base auffüllen
+        for name, spots in pairs(layout) do
+            for _, raw in ipairs(DEFAULT_SPOTS[name] or {}) do
+                if #spots >= planByName[name].need then break end
+                local spot, free = fromDefault(raw), true
+                for _, other in ipairs(spots) do
+                    if flatDistance(other.pivot, spot.pivot) <= SAME_SPOT then free = false end
+                end
+                if free then table.insert(spots, spot) end
+            end
+        end
     end
     loadLayout()
 
@@ -130,68 +242,22 @@ return function(ctx)
         return hit and hit.Position.Y or nil
     end
 
-    -- Verschiebung + Drehung von der Welt der Aufnahme in diese Welt
+    -- Verschiebung + Drehung von der Welt der Aufnahme in diese Welt (ohne Bodenhöhe)
     local function worldShift(spot)
-        local now = spot.ref and getReference()
-        local shift = now and now * CFrame.new(table.unpack(spot.ref)):Inverse() or CFrame.new()
-        local at = shift * Vector3.new(spot.pos[1], spot.pos[2], spot.pos[3])
-        local ground = spot.ground and groundHeight(at)
-        local lift = ground and ground - spot.ground or 0
-        if math.abs(lift) > MAX_LIFT then lift = 0 end
-        return CFrame.new(0, lift, 0) * shift
+        local now = getReference()
+        return now and now * spot.ref:Inverse() or CFrame.new()
     end
 
-    local function spotPosition(spot)
-        return worldShift(spot) * Vector3.new(spot.pos[1], spot.pos[2], spot.pos[3])
-    end
-
-    ------------------------------------------------------------------
-    -- Gespeicherte Argumente auflösen, Positionen und Drehungen werden mit shift ausgerichtet
-    ------------------------------------------------------------------
-    -- Rückgabe: ok, Wert (oder bei Fehler der Name des fehlenden Objekts)
-    local function decode(entry, shift, spot)
-        local t, v = entry.t, entry.v
-        if t == "nil" then return true, nil end
-        if t == "value" then return true, v end
-        if t == "v3" then
-            local value = Vector3.new(v[1], v[2], v[3])
-            if value.Magnitude <= 1.01 then return true, shift:VectorToWorldSpace(value) end -- Richtung
-            local near = (value - Vector3.new(spot.pos[1], spot.pos[2], spot.pos[3])).Magnitude <= NEAR_SPOT
-            return true, near and shift * value or value -- alles weiter weg ist keine Position des Teils
+    -- Punkt auf dem Boden und Lage des Teils in dieser Welt
+    local function resolve(spot)
+        local shift = worldShift(spot)
+        local position = shift * spot.position
+        local ground = groundHeight(position)
+        if ground and math.abs(ground - position.Y) <= MAX_LIFT then
+            position = Vector3.new(position.X, ground, position.Z)
         end
-        if t == "v2" then return true, Vector2.new(v[1], v[2]) end
-        if t == "cf" then
-            local value = CFrame.new(table.unpack(v))
-            -- reine Drehung ohne Position (zuerst prüfen: Teile können nah am Nullpunkt stehen)
-            if value.Position.Magnitude < 0.01 then return true, shift.Rotation * value end
-            if (value.Position - Vector3.new(spot.pos[1], spot.pos[2], spot.pos[3])).Magnitude <= NEAR_SPOT then
-                return true, shift * value
-            end
-            return true, value
-        end
-        if t == "enum" then return true, Enum[(string.gsub(v[1], "^Enum%.", ""))][v[2]] end
-        if t == "path" then
-            local object = game
-            if entry.root == "player" then object = Player end
-            if entry.root == "character" then object = Player.Character end
-            for _, name in ipairs(v) do
-                object = object and object:FindFirstChild(name)
-            end
-            if object then return true, object end
-            return false, v[#v] or entry.root
-        end
-        if t == "table" then
-            local result = {}
-            for _, pair in ipairs(v) do
-                local okKey, key = decode(pair[1], shift, spot)
-                if not okKey then return false, key end
-                local okValue, value = decode(pair[2], shift, spot)
-                if not okValue then return false, value end
-                result[key] = value
-            end
-            return true, result
-        end
-        return false, "?"
+        local rot = shift.Rotation * spot.rot
+        return position, rot + position + Vector3.new(0, spot.height, 0), rot
     end
 
     ------------------------------------------------------------------
@@ -223,12 +289,31 @@ return function(ctx)
         return list
     end
 
-    local function isDone(item)
-        if item.bench then return benchLevel() >= item.bench end
-        if state.pending[item.name] then return false end
-        if math.max(#getBuilt(item.name), state.bought[item.name] or 0) >= item.need then return true end
+    -- noch nicht verbaute Blueprints dieses Teils im Inventar
+    local function getBlueprints(name)
+        local list = {}
+        local inventory = Player:FindFirstChild("Inventory")
+        for _, child in ipairs(inventory and inventory:GetChildren() or {}) do
+            if child:GetAttribute("CraftedFrom") == name and not used[child] then list[#list + 1] = child end
+        end
+        return list
+    end
+
+    -- so viele müssen noch hingestellt werden / davon noch gekauft werden
+    local function toPlace(item)
+        if item.bench then return 0 end
+        return math.max(0, item.need - math.max(#getBuilt(item.name), state.placed[item.name] or 0))
+    end
+    local function toBuy(item)
+        if item.bench then return benchLevel() >= item.bench and 0 or 1 end
         local recipe = getRecipe(item.name)
-        return recipe ~= nil and recipe:GetAttribute("SoldOut") == true
+        if recipe and recipe:GetAttribute("SoldOut") == true then return 0 end
+        return math.max(0, toPlace(item) - #getBlueprints(item.name))
+    end
+
+    local function isDone(item)
+        if toBuy(item) > 0 then return false end
+        return toPlace(item) == 0 or #getBlueprints(item.name) == 0
     end
 
     -- Text mit dem fehlenden Material, nil = reicht
@@ -248,6 +333,28 @@ return function(ctx)
         return sum
     end
 
+    -- Text: wie viel Material bis zum letzten Teil noch fehlt
+    local function materialText()
+        local sum, unknown = {}, 0
+        for _, item in ipairs(PLAN) do
+            local count = toBuy(item)
+            local recipe = count > 0 and getRecipe(item.name)
+            if count > 0 and not recipe then unknown += 1 end
+            for i, price in ipairs(PRICES) do
+                local cost = recipe and tonumber(recipe:GetAttribute(price.recipe)) or 0
+                sum[i] = (sum[i] or 0) + cost * count
+            end
+        end
+        local lines = { "Material, das noch fehlt:" }
+        for i, price in ipairs(PRICES) do
+            local have = total(price.camp)
+            lines[#lines + 1] = string.format("%s: %d (Lager %d von %d)",
+                price.label, math.max(0, sum[i] - have), have, sum[i])
+        end
+        if unknown > 0 then lines[#lines + 1] = unknown .. " Teile ohne bekannten Preis" end
+        return table.concat(lines, "\n")
+    end
+
     -- wahr, wenn alle Preise des Rezepts abgebucht wurden
     local function wasCharged(recipe, before)
         for i, price in ipairs(PRICES) do
@@ -257,16 +364,16 @@ return function(ctx)
         return true
     end
 
-    -- nächster freier gespeicherter Platz
+    -- nächster freier Platz
     local function freeSpot(item)
         local spots = layout[item.name]
         if not spots or #spots == 0 then return nil end
         local taken, places = {}, {}
-        for i, spot in ipairs(spots) do places[i] = spotPosition(spot) end
+        for i, spot in ipairs(spots) do places[i] = worldShift(spot) * spot.pivot end
         for _, model in ipairs(getBuilt(item.name)) do
             local cf = U.CFrameOf(model)
             for i, at in ipairs(places) do
-                if cf and not taken[i] and (cf.Position - at).Magnitude <= SAME_SPOT then
+                if cf and not taken[i] and flatDistance(cf.Position, at) <= SAME_SPOT then
                     taken[i] = true
                     break
                 end
@@ -275,7 +382,21 @@ return function(ctx)
         for i, spot in ipairs(spots) do
             if not taken[i] then return spot end
         end
-        return item.stack and spots[#spots] or nil
+        return nil
+    end
+
+    -- Das Feuer muss groß genug sein (gleiche Rechnung wie im Spielcode), PlaceAnywhere geht immer
+    local function fireBigEnough(spot)
+        local zone = U.Path(workspace, "Map", "Campground", "MainFire", "OuterTouchZone")
+        local fire = U.GetCampfireCFrame()
+        if spot.any or not (zone and fire) then return true end
+        return flatDistance(resolve(spot), fire.Position) < (zone.Size.X + 14) / 2
+    end
+
+    local function distanceTo(position)
+        local char = Player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        return root and (root.Position - position).Magnitude or 0
     end
 
     ------------------------------------------------------------------
@@ -291,29 +412,35 @@ return function(ctx)
     end
 
     -- sendet mit Zeitlimit, Rückgabe: Antwort als Text
-    local function call(remote, args)
+    local function call(remote, ...)
+        local args = table.pack(...)
         local done, reply = false, "keine Antwort"
         task.spawn(function()
             local ok, result = pcall(function()
-                if remote:IsA("RemoteFunction") then
-                    return remote:InvokeServer(table.unpack(args, 1, args.n))
-                end
-                remote:FireServer(table.unpack(args, 1, args.n))
-                return "gesendet"
+                return remote:InvokeServer(table.unpack(args, 1, args.n))
             end)
-            reply = (ok and "" or "Fehler ") .. tostring(result)
+            if ok and type(result) == "table" then
+                reply = result.Success and "ok" or tostring(result.Error)
+            else
+                reply = (ok and "" or "Fehler ") .. tostring(result)
+            end
             done = true
         end)
         waitFor(CALL_TIMEOUT, function() return done end)
         return reply
     end
 
-    local function fail(item, text)
-        fails[item.name] = (fails[item.name] or 0) + 1
+    -- dist = Entfernung beim Versuch. Von weit weg zählt es nicht als Fehlschlag, dann wird später neu versucht.
+    local function fail(item, text, dist)
         lastResult = item.name .. ": " .. text
-        U.Log("Build", lastResult)
+        U.Log("Build", lastResult, "Abstand", math.floor(dist))
+        if dist > SURE_DIST then
+            retry[item.name] = { dist = dist, at = os.clock() }
+            return
+        end
+        fails[item.name] = (fails[item.name] or 0) + 1
         if fails[item.name] >= MAX_FAILS then
-            halted = state.pending[item.name] == true
+            halted = #getBlueprints(item.name) > 0
             Library:Notify("Auto Build: " .. (halted and "gestoppt, " or "überspringe ") .. lastResult, 10)
         end
     end
@@ -321,91 +448,106 @@ return function(ctx)
     local function buy(item, recipe)
         local remote = ReplicatedStorage:FindFirstChild("CraftItem", true)
         if not remote then return false, "CraftItem nicht gefunden" end
-        local before = wallet()
-        local soldBefore = recipe:GetAttribute("SoldOut") == true
-        local reply = call(remote, { n = 1, item.name })
-        local charged = waitFor(BUY_WAIT, function()
-            return wasCharged(recipe, before)
-                or (not soldBefore and recipe:GetAttribute("SoldOut") == true)
-                or (item.bench ~= nil and benchLevel() >= item.bench)
+        local before, owned = wallet(), #getBlueprints(item.name)
+        local reply = call(remote, item.name)
+        local arrived = waitFor(BUY_WAIT, function()
+            if item.bench then return benchLevel() >= item.bench end
+            return #getBlueprints(item.name) > owned
         end)
-        return charged, reply
+        if not arrived and wasCharged(recipe, before) then
+            halted = true -- bezahlt, aber nichts bekommen: auf keinen Fall noch einmal kaufen
+            reply = "Material weg, aber nichts angekommen"
+            Library:Notify("Auto Build: gestoppt, " .. item.name .. ": " .. reply, 10)
+        end
+        return arrived, reply
     end
 
     local function place(item, spot)
         local remote = ReplicatedStorage:FindFirstChild("RequestPlaceStructure", true)
         if not remote then return false, "RequestPlaceStructure nicht gefunden" end
-        local args, lost = { n = spot.n }, nil
-        local shift = worldShift(spot)
-        -- das gekaufte Teil kann etwas später im Inventar ankommen
-        local ready = waitFor(BUY_WAIT, function()
-            for i = 1, spot.n do
-                local ok, value = decode(spot.args[i], shift, spot)
-                if not ok then lost = value return false end
-                args[i] = value
-            end
-            return true
-        end)
-        if not ready then return false, "Objekt \"" .. tostring(lost) .. "\" fehlt" end
+        local blueprint = getBlueprints(item.name)[1]
+        if not blueprint then return false, "kein Blueprint im Inventar" end
+        local position, cf, rot = resolve(spot)
         local before = #getBuilt(item.name)
-        local reply = call(remote, args)
+        used[blueprint] = true
+        local reply = call(remote, blueprint, { Valid = true, CFrame = cf, Position = position }, rot, spot.any or nil)
         local built = waitFor(PLACE_WAIT, function() return #getBuilt(item.name) > before end)
+        if not built then used[blueprint] = nil end
         return built, reply
+    end
+
+    local function benchDistance()
+        local bench = U.Path(workspace, "Map", "Campground", "CraftingBench", "TouchZone")
+        return bench and distanceTo(bench.Position) or 0
     end
 
     local function build(item, recipe)
         local name = item.name
         lastResult = "baue " .. name
-        if item.bench then
+        if toBuy(item) > 0 and #getBlueprints(name) == 0 then
+            local dist = benchDistance()
             local ok, reply = buy(item, recipe)
-            if ok then
-                lastResult = name .. " gekauft"
-                waitFor(BUY_WAIT, function() return benchLevel() >= item.bench end)
-            else
-                fail(item, "Kauf ging nicht (Antwort: " .. reply .. ")")
+            if not ok then
+                lastResult = name .. ": " .. reply
+                if not halted then fail(item, "Kauf ging nicht (Antwort: " .. reply .. ")", dist) end
+                return
             end
-            return
+            retry[name] = nil
+            lastResult = name .. " gekauft"
         end
+        if item.bench then return end
 
         local spot = freeSpot(item)
-        if not spot then return end
-        local buyReply = "-"
-        if not state.pending[name] then
-            local charged
-            charged, buyReply = buy(item, recipe)
-            if charged then state.pending[name] = true end
-        end
-        -- auch ohne sichtbare Abbuchung hinstellen: das Spiel könnte erst dabei kassieren
-        local built, placeReply = place(item, spot)
+        local dist = distanceTo((resolve(spot)))
+        local built, reply = place(item, spot)
         if built then
-            state.pending[name] = nil
-            state.bought[name] = math.max((state.bought[name] or 0) + 1, #getBuilt(name))
-            fails[name] = nil
+            state.placed[name] = math.max((state.placed[name] or 0) + 1, #getBuilt(name))
+            fails[name], retry[name] = nil, nil
             lastResult = name .. " steht"
             U.Log("Build", lastResult)
-        elseif state.pending[name] then
-            fail(item, "gekauft, aber nicht hingestellt (Antwort: " .. placeReply .. ")")
         else
-            fail(item, "nicht gebaut (Kauf: " .. buyReply .. ", Platz: " .. placeReply .. ")")
+            fail(item, "nicht hingestellt, liegt im Inventar (Antwort: " .. reply .. ")", dist)
         end
+    end
+
+    -- nil = darf versuchen, sonst Text
+    local function mustWait(item, spot)
+        local last = retry[item.name]
+        if not last then return nil end
+        local position
+        if #getBlueprints(item.name) > 0 then
+            position = resolve(spot)
+        else
+            local bench = U.Path(workspace, "Map", "Campground", "CraftingBench", "TouchZone")
+            position = bench and bench.Position
+        end
+        local dist = position and distanceTo(position) or 0
+        if dist <= last.dist - CLOSER or os.clock() - last.at >= RETRY_AFTER then return nil end
+        return string.format("geh näher ran: %s (%d studs weg)", item.name, dist)
     end
 
     ------------------------------------------------------------------
     -- Durchlauf
     ------------------------------------------------------------------
     local function summary()
-        local done, noSpot, skipped = 0, {}, {}
+        local done, noSpot, small, skipped = 0, {}, {}, {}
         for _, item in ipairs(PLAN) do
             if isDone(item) then
                 done += 1
             elseif (fails[item.name] or 0) >= MAX_FAILS then
                 skipped[#skipped + 1] = item.name
-            elseif not item.bench and not freeSpot(item) then
-                noSpot[#noSpot + 1] = item.name
+            elseif not item.bench then
+                local spot = freeSpot(item)
+                if not spot then
+                    noSpot[#noSpot + 1] = item.name
+                elseif not fireBigEnough(spot) then
+                    small[#small + 1] = item.name
+                end
             end
         end
         local text = string.format("fertig: %d/%d", done, #PLAN)
         if #noSpot > 0 then text ..= "\nPlatz fehlt: " .. table.concat(noSpot, ", ") end
+        if #small > 0 then text ..= "\nwartet auf größeres Lagerfeuer: " .. table.concat(small, ", ") end
         if #skipped > 0 then text ..= "\nübersprungen: " .. table.concat(skipped, ", ") end
         return text
     end
@@ -423,27 +565,38 @@ return function(ctx)
         if halted then show("GESTOPPT, zum Weitermachen aus- und einschalten\n" .. lastResult) return end
         if not getTable() then show("Rezepte nicht gefunden") return end
         if not nearFire() then show("Pause: zu weit vom Lagerfeuer weg") return end
-        for _, item in ipairs(PLAN) do
-            local blocked = (fails[item.name] or 0) >= MAX_FAILS or not (item.bench or freeSpot(item))
-            if not blocked and not isDone(item) then
+        -- 1) hinstellen, was schon im Inventar liegt  2) der Reihe nach kaufen, das erste offene Teil bestimmt,
+        -- worauf gespart wird
+        for _, buying in ipairs({ false, true }) do
+            for _, item in ipairs(PLAN) do
+                local spot = not item.bench and freeSpot(item) or nil
+                local blocked = (fails[item.name] or 0) >= MAX_FAILS
+                    or not (item.bench or (spot and fireBigEnough(spot)))
                 local recipe = getRecipe(item.name)
-                if recipe then
-                    -- das erste offene Teil bestimmt, worauf gespart wird
-                    if benchLevel() < (tonumber(recipe:GetAttribute("Tier")) or 1) then
-                        show(item.name .. " braucht eine höhere Crafting Bench")
-                        return
+                local owned = #getBlueprints(item.name) > 0
+                if not blocked and not isDone(item) and (owned or (buying and recipe)) then
+                    if not owned then
+                        if benchLevel() < (tonumber(recipe:GetAttribute("Tier")) or 1) then
+                            show(item.name .. " braucht eine höhere Crafting Bench")
+                            return
+                        end
+                        local lack = missing(recipe)
+                        if lack then
+                            show("als Nächstes: " .. item.name .. " (" .. lack .. ")")
+                            return
+                        end
                     end
-                    local lack = not state.pending[item.name] and missing(recipe)
-                    if lack then
-                        show("als Nächstes: " .. item.name .. " (" .. lack .. ")")
-                        return
-                    end
+                    local waiting = mustWait(item, spot)
+                    if waiting then show(waiting .. "\n" .. lastResult) return end
                     show("baue " .. item.name)
                     build(item, recipe)
                     show(lastResult)
                     return
                 end
             end
+        end
+        for _, item in ipairs(PLAN) do
+            if not isDone(item) then show("gerade nichts möglich") return end
         end
         show("nichts mehr zu bauen")
     end
@@ -457,10 +610,11 @@ return function(ctx)
     Box:AddToggle("AutoBuild", {
         Text = "Auto Buy + Auto Place",
         Default = false,
-        Tooltip = "Kauft der Reihe nach vom Old Bed bis zum Recycler. Plätze kommen aus dem Platz-Recorder",
+        Tooltip = "Kauft der Reihe nach vom Old Bed bis zum Recycler. Blueprints im Inventar werden zuerst benutzt",
         Callback = function(v)
             if v then
                 table.clear(fails)
+                table.clear(retry)
                 halted = false
                 loadLayout()
                 start()
@@ -468,5 +622,14 @@ return function(ctx)
         end,
     })
     Status = Box:AddLabel("Auto Build: -", true)
+    Material = Box:AddLabel("Material: -", true)
     show("bereit")
+
+    -- Zähler läuft immer mit, auch wenn Auto Build aus ist
+    task.spawn(function()
+        while not Library.Unloaded do
+            pcall(function() U.SetLabel(Material, getTable() and materialText() or "Material: Rezepte nicht gefunden") end)
+            task.wait(1)
+        end
+    end)
 end

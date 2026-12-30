@@ -1,7 +1,7 @@
--- 99 Nights Hub | Modul: Auto Share Stew v2 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Share Stew v3 (Luau, Obsidian UI)
 -- Braucht das Core-Modul und Auto Collect ab v5 (Auto Collect muss an sein).
 -- Verteilt jede neue Mahlzeit (Stew / Pumpkin Soup / Steak Dinner) gleichmäßig auf alle Spieler, auch auf dich.
--- v2: nichts wird mehr direkt vom Crock Pot zu anderen teleportiert (das macht dessen Hitbox kaputt). Ablauf:
+-- Nichts wird direkt vom Crock Pot zu anderen teleportiert (das macht dessen Hitbox kaputt). Ablauf:
 --   1) Auto Collect holt jede Mahlzeit per Remote in dein Inventar.
 --   2) Ist sie für jemand anderen, wird sie per RequestDropItem bei dir gedroppt.
 --   3) Erst die gedroppte Mahlzeit wird vor den anderen Spieler gelegt. Auto Collect lässt sie liegen.
@@ -10,7 +10,8 @@
 --   * Wer tot oder nicht geladen ist, wird übersprungen und holt später auf. Neue Spieler starten mit dem
 --     kleinsten aktuellen Stand.
 --   * Klappt das Droppen 3-mal in Folge nicht, stoppt das Verteilen und alles bleibt in deinem Inventar.
--- NICHT bekannt: das Argument von RequestDropItem. Angenommen wird das Item (wie bei RequestConsumeItem).
+-- Droppen wie im Spielcode (gemessen 30.12.2026): Item vor dich setzen, nach workspace.Items legen und
+--   RequestDropItem:FireServer(<Item>, <CFrame>). Bestätigt ist es, sobald der Server das Attribut Owner löscht.
 -- Pro Runde darf nur EIN Spieler dieses Modul anhaben.
 
 return function(ctx)
@@ -25,14 +26,9 @@ return function(ctx)
     end
 
     local DROP_REMOTE = "RequestDropItem"
-    local DROP_TIMEOUT = 2      -- s, bis die gedroppte Mahlzeit in workspace.Items auftauchen muss
+    local DROP_TIMEOUT = 2      -- s, bis der Server den Drop bestätigt haben muss
     local SETTLE = 0.3          -- s Pause zwischen Drop und Weitertransport
     local MAX_FAILS = 3
-
-    -- Argument für den Drop-Remote
-    local function buildDropArgs(item)
-        return item
-    end
 
     local owner = setmetatable({}, { __mode = "k" }) -- Mahlzeit -> UserId des Empfängers
     local counts = {}                                -- UserId -> Anzahl
@@ -111,32 +107,23 @@ return function(ctx)
         return out
     end
 
-    -- Droppt eine Mahlzeit aus dem Inventar. Gibt die Instanz in workspace.Items zurück, sonst nil.
-    -- Eine andere, gerade fertig gekochte Mahlzeit darf hier nie erwischt werden: gezählt wird nur dieselbe
-    -- Instanz oder eine neue mit LastOwner = du.
+    -- Droppt eine Mahlzeit aus dem Inventar vor dich. Gibt sie zurück, wenn der Server es bestätigt hat, sonst nil.
     local function dropMeal(item)
         local remote = ReplicatedStorage:FindFirstChild(DROP_REMOTE, true)
-        if not remote then return nil end
-        local name = item.Name
-        local before = {}
-        for _, meal in ipairs((U.Collect({ [name] = true }))) do before[meal] = true end
-
-        if remote:IsA("RemoteFunction") then
-            task.spawn(function() pcall(remote.InvokeServer, remote, buildDropArgs(item)) end)
-        else
-            pcall(remote.FireServer, remote, buildDropArgs(item))
-        end
+        local root = rootOf(LocalPlayer)
+        local inventory = item.Parent
+        if not (remote and root and U.Items and inventory) then return nil end
+        local cf = root.CFrame * CFrame.new(0, 0, -3)
+        item:PivotTo(cf)
+        item.Parent = U.Items
+        remote:FireServer(item, cf)
 
         local t0 = os.clock()
-        while os.clock() - t0 < DROP_TIMEOUT do
+        repeat
             task.wait(0.05)
-            if item.Parent == U.Items then return item end
-            for _, meal in ipairs((U.Collect({ [name] = true }))) do
-                if not before[meal] and tonumber(meal:GetAttribute("LastOwner")) == LocalPlayer.UserId then
-                    return meal
-                end
-            end
-        end
+            if item.Parent == U.Items and item:GetAttribute("Owner") == nil then return item end
+        until os.clock() - t0 >= DROP_TIMEOUT
+        if item.Parent == U.Items then item.Parent = inventory end -- nicht angenommen: zurück ins Inventar
         return nil
     end
 
