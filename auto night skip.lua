@@ -1,26 +1,20 @@
--- 99 Nights Hub | Modul: Auto Night Skip v4 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Night Skip v5 (Luau, Obsidian UI)
 -- Braucht das Core-Modul und einen gebauten Temporal Accelerometer.
--- Löst die Maschine pro Tag einmal aus, X Sekunden bevor die Nacht startet.
+-- Überspringt jede Nacht. Kein Teleport, kein E-Prompt, kein Anlernen nötig.
 --
--- Aus den Dumps bekannt:
---   workspace-Attribute: State ("Day"/"Night"), SecondsLeft, RealDayCounter, StoryDayCounter
---   Maschine: Kind von workspace.Structures mit Attribut Interaction = "NightSkipMachine"
---   Remote:   RequestActivateNightSkipMachine (RemoteEvent)
---   Gems:     workspace.Map.Campground, Attribut TotalGems
--- v4: lernt den Remote-Aufruf wie der Auto Recycler: einmal selbst E an der Maschine drücken. Der Aufruf des Spiels
---     wird mitgelesen und übernommen, wenn die Maschine reagiert (Gem weg, Attribut geändert) oder die Nacht ausfällt.
---     Danach wird genau dieser Aufruf wiederholt, ohne Prompt. Gespeichert in 99NightsHub/nightskip.json.
---     Fällt eine Nacht damit nicht aus, wird wieder der E-Prompt benutzt, bis neu gelernt wurde.
--- v3: löst den E-Prompt der Maschine aus, ohne den Spieler zu teleportieren (U.PressPrompt aus Core).
---     Der Remote allein wird nur noch geschickt, wenn sich der Prompt nicht drücken lässt.
--- Pro Tag gibt es einen automatischen Versuch, damit keine Gems doppelt verbraucht werden. Nur wenn der aus der
--- Ferne kam und das Spiel nicht reagiert hat, folgt ein zweiter, sobald du selbst an der Maschine stehst.
--- Ob es geklappt hat, zeigt der Tageswechsel: neuer Tag ohne Nacht = übersprungen.
+-- Mit dem Recorder im Spiel gemessen (30.12.2026):
+--   RequestActivateNightSkipMachine:FireServer(<Maschine>)  reicht allein, auch aus rund 44 studs Entfernung
+--   Kosten: 1 Cultist Gem (Map.Campground, Attribut TotalGems)
+--   Die Maschine bekommt Charged = true und Active = true, beides verschwindet nach ein paar Sekunden am neuen Tag
+--   In der Nacht ausgelöst endet sie sofort. Danach ist State = "Day", SecondsLeft steht aber noch rund 6 s auf 0
+-- Nicht gemessen: Auslösen am Tag. Darum zwei Stufen:
+--   1) X Sekunden vor der Nacht (0 = aus)
+--   2) Beginnt trotzdem eine Nacht, wird sofort noch einmal ausgelöst
+-- Solange die Maschine geladen ist (Charged / Active), wird nichts gesendet, damit kein Gem doppelt weg ist.
 
 return function(ctx)
     local Library, Options, Toggles = ctx.Library, ctx.Options, ctx.Toggles
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
-    local HttpService = game:GetService("HttpService")
     local U = ctx.Util
     if not (U and U.Loop and U.DistanceTo) then
         Library:Notify("Auto Night Skip: Core-Modul fehlt oder ist zu alt", 5)
@@ -28,19 +22,17 @@ return function(ctx)
     end
 
     local REMOTE_NAME = "RequestActivateNightSkipMachine"
-    local FILE = "99NightsHub/nightskip.json"
-    local REACTION_TIME = 3     -- s, so lange wird auf eine Reaktion des Spiels gewartet
-    local NIGHT_CONFIRM = 8     -- s Nacht am Stück = Nacht wurde nicht übersprungen
+    local REACTION_TIME = 3     -- s, so lange wird auf Charged / neuen Tag gewartet
+    local NEW_DAY_GRACE = 12    -- s nach einem Tageswechsel wird nichts ausgelöst (SecondsLeft ist dann noch 0)
+    local NIGHT_RETRY = 5       -- s zwischen zwei Versuchen in der Nacht
+    local NIGHT_TRIES = 3       -- höchstens so viele Versuche pro Nacht
 
-    local NEAR = 12             -- studs, bis hier gilt man als "an der Maschine"
-    local triedDay = nil        -- Tag, an dem zuletzt ausgelöst wurde
-    local retryNear = false     -- letzter Versuch kam aus der Ferne und blieb ohne Reaktion
-    local pending = nil         -- { day, method } bis zum Tageswechsel
-    local nightSince = nil
+    local currentDay, dayChangedAt = nil, -math.huge
+    local dayTried = false      -- heute schon vor der Nacht versucht
+    local nightTries, nextNightTry = 0, 0
+    local sentToday = false     -- für die Statistik
     local skipped, failed = 0, 0
     local lastResult = "-"
-    local learned = nil         -- { n = Anzahl Argumente, args = { { t = ..., v = ... } } }
-    local learnedBad = false    -- gelernter Aufruf hat eine Nacht nicht verhindert
     local busy = false
     local Status
 
@@ -50,7 +42,7 @@ return function(ctx)
 
     local function getGems()
         local camp = U.Path(workspace, "Map", "Campground")
-        return camp and camp:GetAttribute("TotalGems")
+        return camp and tonumber(camp:GetAttribute("TotalGems"))
     end
 
     local function findMachine()
@@ -62,155 +54,11 @@ return function(ctx)
         return nil
     end
 
-    local function attributesOf(machine)
-        local attrs = {}
-        for name, value in pairs(machine:GetAttributes()) do
-            attrs[#attrs + 1] = tostring(name) .. "=" .. tostring(value)
-        end
-        table.sort(attrs)
-        return table.concat(attrs, ";")
+    local function isCharged(machine)
+        return machine:GetAttribute("Charged") == true or machine:GetAttribute("Active") == true
     end
 
-    -- Zustand der Maschine als Text, um eine Reaktion des Spiels zu erkennen
-    local function signature(machine)
-        return "gems=" .. tostring(getGems()) .. ";" .. attributesOf(machine)
-    end
-
-    local function waitForReaction(machine, before, startDay)
-        local t0 = os.clock()
-        while os.clock() - t0 < REACTION_TIME do
-            task.wait(0.1)
-            if dayKey() ~= startDay then return true end
-            if not machine.Parent then return false end
-            local now = signature(machine)
-            if now ~= before then
-                U.Log("NightSkip", "Reaktion:", before, "->", now)
-                return true
-            end
-        end
-        return false
-    end
-
-    ------------------------------------------------------------------
-    -- Lernen: liest nur mit, ändert nichts
-    ------------------------------------------------------------------
-    local function encode(value)
-        local kind = typeof(value)
-        if kind == "string" or kind == "number" or kind == "boolean" then return { t = "value", v = value } end
-        if kind == "nil" then return { t = "nil" } end
-        if kind == "Instance" and value == findMachine() then return { t = "machine" } end
-        return nil
-    end
-
-    local function saveLearned()
-        if type(writefile) ~= "function" then return end
-        pcall(function() writefile(FILE, HttpService:JSONEncode(learned or {})) end)
-    end
-
-    pcall(function()
-        if type(readfile) ~= "function" or not isfile(FILE) then return end
-        local data = HttpService:JSONDecode(readfile(FILE))
-        if type(data.n) == "number" and type(data.args) == "table" then learned = data end
-    end)
-
-    local env = (getgenv and getgenv()) or _G
-    local state = env.__99Nights_NightSkip
-    if not state then
-        state = { installed = false }
-        env.__99Nights_NightSkip = state
-    end
-    state.remote = ReplicatedStorage:FindFirstChild(REMOTE_NAME, true)
-    state.call = nil
-
-    if not state.installed and type(hookmetamethod) == "function" and type(newcclosure) == "function"
-        and type(getnamecallmethod) == "function" then
-        state.installed = pcall(function()
-            local old
-            old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-                if state.remote and self == state.remote and getnamecallmethod() == "FireServer"
-                    and not (checkcaller and checkcaller()) then
-                    state.call = { args = table.pack(...), before = state.sample }
-                end
-                return old(self, ...)
-            end))
-        end)
-    end
-
-    local function takeSample()
-        local machine = findMachine()
-        return { day = dayKey(), gems = getGems(), attributes = machine and attributesOf(machine) }
-    end
-
-    local function acceptCall(call)
-        local data = { n = call.args.n, args = {} }
-        for i = 1, call.args.n do
-            local entry = encode(call.args[i])
-            if not entry then
-                Library:Notify("Auto Night Skip: Argument " .. i .. " (" .. typeof(call.args[i])
-                    .. ") kann nicht gelernt werden, der E-Prompt bleibt aktiv", 8)
-                return
-            end
-            data.args[i] = entry
-        end
-        learned, learnedBad = data, false
-        saveLearned()
-        Library:Notify("Auto Night Skip: Aufruf gelernt", 6)
-    end
-
-    local learnNight = nil
-    local function learnStep()
-        local call = state.call
-        local now = takeSample()
-        if not call then
-            state.sample, learnNight = now, nil
-            return
-        end
-        local before = call.before or now
-        call.before = before
-        if workspace:GetAttribute("State") == "Night" then
-            learnNight = learnNight or os.clock()
-        end
-        local reacted = now.day ~= before.day
-            or (now.gems and before.gems and now.gems < before.gems)
-            or (now.attributes and before.attributes and now.attributes ~= before.attributes)
-        if reacted then
-            state.call = nil
-            acceptCall(call)
-        elseif learnNight and os.clock() - learnNight > NIGHT_CONFIRM then
-            state.call = nil
-            Library:Notify("Auto Night Skip: Aufruf gesehen, aber die Maschine hat nicht reagiert: nicht übernommen", 8)
-        end
-    end
-
-    task.spawn(function()
-        while not Library.Unloaded and env.__99Nights_NightSkip == state do
-            if state.installed and (not learned or learnedBad) then pcall(learnStep) end
-            task.wait(0.25)
-        end
-    end)
-
-    local function fireLearned(machine)
-        local remote = ReplicatedStorage:FindFirstChild(REMOTE_NAME, true)
-        if not remote then return false end
-        local args = {}
-        for i = 1, learned.n do
-            local entry = learned.args[i]
-            if entry.t == "machine" then args[i] = machine else args[i] = entry.v end
-        end
-        return (pcall(remote.FireServer, remote, table.unpack(args, 1, learned.n)))
-    end
-
-    local function fireRemote(machine)
-        local remote = ReplicatedStorage:FindFirstChild(REMOTE_NAME, true)
-        if not remote then return false end
-        if remote:IsA("RemoteFunction") then
-            task.spawn(function() pcall(remote.InvokeServer, remote, machine) end)
-            return true
-        end
-        return (pcall(remote.FireServer, remote, machine))
-    end
-
-    -- gibt true zurück, wenn etwas gesendet wurde
+    -- gibt true zurück, wenn gesendet wurde
     local function activate()
         if busy then return false end
         local machine = findMachine()
@@ -218,111 +66,105 @@ return function(ctx)
             lastResult = "keine Maschine gefunden (nicht gebaut oder nicht geladen)"
             return false
         end
-        busy = true
-        local ok, sent = pcall(function()
-            local day = dayKey()
-            local before = signature(machine)
-            local distance = U.DistanceTo(machine) or math.huge
-            local any, method, reacted = false, nil, false
+        if isCharged(machine) then
+            lastResult = "Maschine ist schon geladen"
+            return false
+        end
+        local gems = getGems()
+        if gems and gems < 1 then
+            lastResult = "keine Cultist Gems (1 pro Nacht nötig)"
+            return false
+        end
+        local remote = ReplicatedStorage:FindFirstChild(REMOTE_NAME, true)
+        if not remote then
+            lastResult = "Remote nicht gefunden"
+            return false
+        end
 
-            local useLearned = learned ~= nil and not learnedBad
-            local pressed, note = false, nil
-            if not useLearned then
-                pressed, note = U.PressPrompt(machine, {
-                    reacted = function() return dayKey() ~= day or signature(machine) ~= before end,
-                })
+        busy = true
+        local when = workspace:GetAttribute("State") == "Night" and "in der Nacht" or "am Tag"
+        local distance = math.floor(U.DistanceTo(machine) or -1)
+        local day = dayKey()
+        local reacted = false
+        local ok, err = pcall(function()
+            remote:FireServer(machine)
+            local t0 = os.clock()
+            while os.clock() - t0 < REACTION_TIME do
+                task.wait(0.05)
+                if dayKey() ~= day or (machine.Parent and isCharged(machine)) then reacted = true break end
             end
-            if useLearned then
-                if fireLearned(machine) then
-                    any, method = true, "Gelernter Aufruf"
-                    reacted = waitForReaction(machine, before, day)
-                end
-            elseif pressed then
-                any, method = true, "E-Prompt (" .. note .. ")"
-                reacted = waitForReaction(machine, before, day)
-            elseif machine.Parent and dayKey() == day and fireRemote(machine) then
-                any, method = true, "Remote, weil: " .. tostring(note)
-                reacted = waitForReaction(machine, before, day)
-            end
-            if any then
-                pending = { day = day, method = method, learned = useLearned }
-                retryNear = not reacted and distance > NEAR
-                lastResult = string.format("%s, %d studs entfernt: %s", method, math.floor(distance),
-                    reacted and "Spiel hat reagiert" or "gesendet, keine Reaktion erkannt")
-            else
-                lastResult = "weder E-Prompt noch Remote nutzbar"
-            end
-            return any
         end)
         busy = false
         if not ok then
-            lastResult = "Fehler: " .. tostring(sent)
+            lastResult = "Fehler: " .. tostring(err)
             return false
         end
+        lastResult = string.format("%s ausgelöst (%d studs): %s", when, distance,
+            reacted and "Maschine hat reagiert" or "keine Reaktion")
         U.Log("NightSkip", lastResult)
-        return sent
-    end
-
-    -- Ergebnis am Tageswechsel bestimmen
-    local function track()
-        if workspace:GetAttribute("State") == "Night" then
-            nightSince = nightSince or os.clock()
-            if pending and os.clock() - nightSince > NIGHT_CONFIRM then
-                failed += 1
-                if pending.learned then learnedBad = true end
-                lastResult = "Nacht wurde NICHT übersprungen (" .. pending.method .. ")"
-                Library:Notify("Auto Night Skip: " .. lastResult, 6)
-                pending = nil
-            end
-        else
-            nightSince = nil
-            if pending and dayKey() ~= pending.day then
-                skipped += 1
-                lastResult = "Nacht übersprungen (" .. pending.method .. ")"
-                pending = nil
-            end
-        end
+        return true
     end
 
     local function step()
-        track()
         local state = workspace:GetAttribute("State")
         local left = tonumber(workspace:GetAttribute("SecondsLeft"))
         local day = dayKey()
-        if state == "Day" and left and left <= Options.NightSkipLead.Value then
-            local due = triedDay ~= day
-            if not due and retryNear then due = (U.DistanceTo(findMachine()) or math.huge) <= NEAR end
-            if due and activate() then triedDay = day end
+
+        if day ~= currentDay then
+            if currentDay ~= nil then
+                dayChangedAt = os.clock()
+                if sentToday then
+                    -- lange Nacht erlebt = nicht übersprungen
+                    if nightTries >= NIGHT_TRIES then failed += 1 else skipped += 1 end
+                end
+            end
+            currentDay = day
+            dayTried, sentToday, nightTries, nextNightTry = false, false, 0, 0
         end
+
+        if state == "Night" then
+            if nightTries < NIGHT_TRIES and os.clock() >= nextNightTry then
+                if activate() then
+                    sentToday = true
+                    -- der erfolgreiche Versuch wechselt den Tag; nur Fehlversuche zählen weiter
+                    if dayKey() == day then nightTries += 1 end
+                    if nightTries == NIGHT_TRIES then
+                        Library:Notify("Auto Night Skip: Nacht ließ sich nicht überspringen. " .. lastResult, 8)
+                    end
+                end
+                nextNightTry = os.clock() + NIGHT_RETRY
+            end
+        elseif state == "Day" and not dayTried and left and left > 0 and left <= Options.NightSkipLead.Value
+            and os.clock() - dayChangedAt > NEW_DAY_GRACE then
+            if activate() then
+                dayTried, sentToday = true, true
+            end
+        end
+
         U.SetLabel(Status, string.format(
-            "%s, noch %ss | Cultist Gems: %s | Aufruf: %s\nübersprungen: %d | nicht geklappt: %d\n%s",
+            "%s, noch %ss | Cultist Gems: %s\nübersprungen: %d | nicht geklappt: %d\n%s",
             tostring(state), left and tostring(math.floor(left)) or "?", tostring(getGems() or "?"),
-            learned and (learnedBad and "gelernt, klappt aber nicht" or "gelernt") or "nicht gelernt",
             skipped, failed, lastResult))
     end
 
-    local start = U.Loop("AutoNightSkip", function() return 1 end, step)
+    local start = U.Loop("AutoNightSkip", function() return 0.5 end, step)
 
     local Box = (ctx.Tabs.Survival or ctx.Tabs.Main):AddRightGroupbox("Auto Night Skip")
     Box:AddToggle("AutoNightSkip", {
         Text = "Nacht automatisch überspringen",
         Default = false,
-        Tooltip = "Braucht den Temporal Accelerometer. Ein Versuch pro Tag",
+        Tooltip = "Braucht den Temporal Accelerometer und 1 Cultist Gem pro Nacht",
         Callback = function(v) if v then start() end end,
     })
-    Box:AddSlider("NightSkipLead", { Text = "Auslösen vor der Nacht", Default = 30, Min = 10, Max = 150, Rounding = 0, Suffix = "s" })
-    Box:AddButton({ Text = "Jetzt auslösen (Test, kann 1 Gem kosten)", Func = function()
+    Box:AddSlider("NightSkipLead", {
+        Text = "Auslösen vor der Nacht", Default = 30, Min = 0, Max = 150, Rounding = 0, Suffix = "s",
+        Tooltip = "0 = erst in dem Moment, in dem die Nacht beginnt. Klappt es vorher nicht, passiert das automatisch",
+    })
+    Box:AddButton({ Text = "Jetzt auslösen (kostet 1 Gem)", Func = function()
         task.spawn(function()
-            local day = dayKey()
-            if activate() then triedDay = day end
+            if activate() then dayTried, sentToday = true, true end
             Library:Notify("Auto Night Skip: " .. lastResult, 6)
         end)
-    end })
-    Box:AddButton({ Text = "Neu anlernen", Func = function()
-        learned, learnedBad, state.call = nil, false, nil
-        saveLearned()
-        Library:Notify(state.installed and "Auto Night Skip: jetzt einmal selbst E an der Maschine drücken"
-            or "Auto Night Skip: dein Executor kann nicht mitlesen (hookmetamethod fehlt)", 6)
     end })
     Status = Box:AddLabel("Night Skip: -", true)
 end
