@@ -177,6 +177,156 @@ return function(ctx)
     end
 
     ------------------------------------------------------------------
+    -- E-Prompt einer Maschine wirklich drücken (Spieler steht dabei davor)
+    -- opts.teleport: darf der Spieler hinteleportiert werden (danach zurück)?
+    -- opts.reacted:  optional, function() -> true, wenn das Spiel schon reagiert hat
+    -- opts.after:    optional, läuft nach erfolgreichem Drücken, solange der Spieler noch davor steht
+    -- Gibt (gedrückt?, Text) zurück. Es läuft immer nur ein Prompt gleichzeitig.
+    ------------------------------------------------------------------
+    local promptBusy = false
+
+    -- Der Prompt "ProximityInteraction" wird vom Spiel erst in der Nähe an die Maschine gehängt
+    local function findPrompt(model)
+        local label = model:GetAttribute("InteractLabel")
+        local fallback
+        for _, object in ipairs(model:GetDescendants()) do
+            if object:IsA("ProximityPrompt") and object.Enabled then
+                if object.Name == "ProximityInteraction" and (label == nil or object.ActionText == label) then
+                    return object, true
+                end
+                fallback = fallback or object
+            end
+        end
+        return fallback, false
+    end
+
+    local function promptPosition(prompt)
+        local parent = prompt.Parent
+        if parent and parent:IsA("Attachment") then return parent.WorldPosition end
+        local cf = U.CFrameOf(parent)
+        return cf and cf.Position
+    end
+
+    local function pressPrompt(model, opts)
+        local player = game:GetService("Players").LocalPlayer
+        local function getRoot()
+            local char = player.Character
+            return char and char:FindFirstChild("HumanoidRootPart")
+        end
+        local root, pivot = getRoot(), U.CFrameOf(model)
+        if not (root and pivot) then return false, "Spieler oder Maschine nicht geladen" end
+
+        local anchor = model:FindFirstChild("ProximityAttachment", true)
+        local spot = anchor and anchor:IsA("Attachment") and anchor.WorldPosition or pivot.Position
+        local out = Vector3.new(spot.X - pivot.Position.X, 0, spot.Z - pivot.Position.Z)
+        local stand
+        if out.Magnitude > 1 then
+            stand = CFrame.new(spot + out.Unit * 4 + Vector3.new(0, 1, 0)) -- vor der Maschine
+        else
+            stand = CFrame.new(spot + Vector3.new(0, 5, 0))                -- keine Vorderseite bekannt: darüber
+        end
+
+        local back
+        local holding = true
+        if (root.Position - spot).Magnitude > 7 then
+            if not opts.teleport then return false, "zu weit weg (Teleport ist aus)" end
+            back = root.CFrame
+            root.CFrame = stand
+            -- andere Module (z. B. Jungle Temple) können uns wegteleportieren: zurück und ihre Stelle merken
+            task.spawn(function()
+                while holding do
+                    task.wait(0.1)
+                    local r = getRoot()
+                    if holding and r and (r.Position - spot).Magnitude > 12 then
+                        back = r.CFrame
+                        r.CFrame = stand
+                    end
+                end
+            end)
+        end
+
+        local ok, pressed, note = pcall(function()
+            -- auf den richtigen Prompt warten
+            local prompt, exact
+            local t0 = os.clock()
+            repeat
+                task.wait(0.1)
+                prompt, exact = findPrompt(model)
+            until exact or os.clock() - t0 > 3
+            if not prompt then return false, "kein E-Prompt gefunden" end
+            local position = promptPosition(prompt)
+            local r = getRoot()
+            if not (position and r) then return false, "Spieler oder Prompt weg" end
+            pcall(function() prompt.RequiresLineOfSight = false end)
+            task.wait(0.3)
+
+            local triggered = false
+            local conn = prompt.Triggered:Connect(function() triggered = true end)
+            local function wait(seconds)
+                local start = os.clock()
+                while os.clock() - start < seconds do
+                    if triggered or (opts.reacted and opts.reacted()) then return true end
+                    task.wait(0.05)
+                end
+                return triggered
+            end
+            local hold = prompt.HoldDuration + 0.2
+
+            local methods = {
+                { "Prompt", function() -- offizieller Weg: Taste am Prompt gedrückt halten
+                    prompt:InputHoldBegin()
+                    local hit = wait(hold)
+                    prompt:InputHoldEnd()
+                    return hit
+                end },
+                { "Taste", function() -- echter Tastendruck
+                    local vim = game:GetService("VirtualInputManager")
+                    vim:SendKeyEvent(true, prompt.KeyboardKeyCode, false, game)
+                    task.wait(hold)
+                    vim:SendKeyEvent(false, prompt.KeyboardKeyCode, false, game)
+                end },
+                { "fireproximityprompt", function()
+                    if type(fireproximityprompt) == "function" then fireproximityprompt(prompt) end
+                end },
+            }
+            local name
+            for _ = 1, 2 do -- zweite Runde, falls uns ein anderes Modul mittendrin weggeholt hat
+                for _, method in ipairs(methods) do
+                    local t1 = os.clock()
+                    while os.clock() - t1 < 1 do -- erst drücken, wenn wir wirklich davor stehen
+                        local now = getRoot()
+                        if now and (now.Position - spot).Magnitude <= 9 then break end
+                        task.wait(0.05)
+                    end
+                    local fine, err = pcall(method[2])
+                    if not fine then U.Log("Prompt", method[1], "Fehler:", err) end
+                    if wait(0.7) then name = method[1] break end
+                end
+                if name then break end
+            end
+            conn:Disconnect()
+            if not name then return false, "E-Prompt hat nicht reagiert" end
+            if opts.after then opts.after() end
+            return true, name
+        end)
+
+        holding = false
+        local r = getRoot()
+        if back and r then r.CFrame = back end
+        if not ok then return false, "Fehler: " .. tostring(pressed) end
+        return pressed, note
+    end
+
+    function U.PressPrompt(model, opts)
+        if promptBusy then return false, "anderer E-Prompt läuft gerade" end
+        promptBusy = true
+        local ok, pressed, note = pcall(pressPrompt, model, opts or {})
+        promptBusy = false
+        if not ok then return false, "Fehler: " .. tostring(pressed) end
+        return pressed, note
+    end
+
+    ------------------------------------------------------------------
     -- Loop-Runner: fn sofort beim Einschalten, danach alle getInterval() Sekunden,
     -- solange der Toggle `id` an ist. Fehler stoppen die Schleife nicht.
     ------------------------------------------------------------------

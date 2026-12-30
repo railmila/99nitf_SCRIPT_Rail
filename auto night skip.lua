@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Auto Night Skip v1 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Night Skip v2 (Luau, Obsidian UI)
 -- Braucht das Core-Modul und einen gebauten Temporal Accelerometer.
 -- Löst die Maschine pro Tag einmal aus, X Sekunden bevor die Nacht startet.
 --
@@ -7,26 +7,23 @@
 --   Maschine: Kind von workspace.Structures mit Attribut Interaction = "NightSkipMachine"
 --   Remote:   RequestActivateNightSkipMachine (RemoteEvent)
 --   Gems:     workspace.Map.Campground, Attribut TotalGems
--- NICHT bekannt: das Argument des Remotes. Angenommen wird die Maschine (wie bei Biofuel / MainFire).
--- Reagiert das Spiel darauf nicht, wird der ProximityPrompt der Maschine ausgelöst.
+-- v2: stellt den Spieler vor die Maschine und drückt den E-Prompt (U.PressPrompt aus Core), danach geht es zurück.
+--     Der Remote allein wird nur noch geschickt, wenn sich der Prompt nicht drücken lässt.
 -- Pro Tag gibt es höchstens einen automatischen Versuch, damit keine Gems doppelt verbraucht werden.
 -- Ob es geklappt hat, zeigt der Tageswechsel: neuer Tag ohne Nacht = übersprungen.
 
 return function(ctx)
     local Library, Options, Toggles = ctx.Library, ctx.Options, ctx.Toggles
-    local Players = game:GetService("Players")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
-    local Player = Players.LocalPlayer
     local U = ctx.Util
-    if not (U and U.Loop and U.Path) then
-        Library:Notify("Auto Night Skip: Core-Modul fehlt (muss zuerst geladen werden)", 5)
+    if not (U and U.Loop and U.PressPrompt) then
+        Library:Notify("Auto Night Skip: Core-Modul fehlt oder ist zu alt", 5)
         return
     end
 
     local REMOTE_NAME = "RequestActivateNightSkipMachine"
     local REACTION_TIME = 3     -- s, so lange wird auf eine Reaktion des Spiels gewartet
     local NIGHT_CONFIRM = 8     -- s Nacht am Stück = Nacht wurde nicht übersprungen
-    local PROMPT_RANGE = 8      -- studs, näher muss man für den Prompt nicht heran
 
     local triedDay = nil        -- Tag, an dem zuletzt ausgelöst wurde
     local pending = nil         -- { day, method } bis zum Tageswechsel
@@ -91,35 +88,6 @@ return function(ctx)
         return (pcall(remote.FireServer, remote, machine))
     end
 
-    local function findPrompt(machine)
-        local fallback
-        for _, object in ipairs(machine:GetDescendants()) do
-            if object:IsA("ProximityPrompt") and object.Enabled then
-                if object.Name == "ProximityInteraction" then return object end
-                fallback = fallback or object
-            end
-        end
-        return fallback
-    end
-
-    local function firePrompt(machine)
-        if type(fireproximityprompt) ~= "function" then return false end
-        local char = Player.Character
-        local root = char and char:FindFirstChild("HumanoidRootPart")
-        local target = U.CFrameOf(machine)
-        local back
-        if root and target and (root.Position - target.Position).Magnitude > PROMPT_RANGE then
-            if not Toggles.NightSkipTeleport.Value then return false end
-            back = root.CFrame
-            root.CFrame = target + Vector3.new(0, 5, 0)
-            task.wait(0.6) -- der Prompt wird erst in der Nähe aktiv
-        end
-        local prompt = findPrompt(machine)
-        local ok = false
-        if prompt then ok = pcall(fireproximityprompt, prompt) end
-        return ok, back, root
-    end
-
     -- gibt true zurück, wenn etwas gesendet wurde
     local function activate()
         if busy then return false end
@@ -134,24 +102,22 @@ return function(ctx)
             local before = signature(machine)
             local any, method, reacted = false, nil, false
 
-            if fireRemote(machine) then
-                any, method = true, "Remote"
+            local pressed, note = U.PressPrompt(machine, {
+                teleport = Toggles.NightSkipTeleport.Value,
+                reacted = function() return dayKey() ~= day or signature(machine) ~= before end,
+            })
+            if pressed then
+                any, method = true, "E-Prompt (" .. note .. ")"
                 reacted = waitForReaction(machine, before, day)
-            end
-            if not reacted and machine.Parent and dayKey() == day then
-                local fired, back, root = firePrompt(machine)
-                if fired then
-                    method = any and "Remote + Prompt" or "Prompt"
-                    any = true
-                    reacted = waitForReaction(machine, before, day)
-                end
-                if back and root and root.Parent then root.CFrame = back end
+            elseif machine.Parent and dayKey() == day and fireRemote(machine) then
+                any, method = true, "Remote, weil: " .. tostring(note)
+                reacted = waitForReaction(machine, before, day)
             end
             if any then
                 pending = { day = day, method = method }
                 lastResult = method .. (reacted and ": Spiel hat reagiert" or ": gesendet, keine Reaktion erkannt")
             else
-                lastResult = "weder Remote noch Prompt nutzbar"
+                lastResult = "weder E-Prompt noch Remote nutzbar"
             end
             return any
         end)
@@ -209,9 +175,9 @@ return function(ctx)
     })
     Box:AddSlider("NightSkipLead", { Text = "Auslösen vor der Nacht", Default = 30, Min = 10, Max = 150, Rounding = 0, Suffix = "s" })
     Box:AddToggle("NightSkipTeleport", {
-        Text = "Notfalls kurz zur Maschine teleportieren",
+        Text = "Kurz zur Maschine teleportieren",
         Default = true,
-        Tooltip = "Nur wenn der Remote keine Reaktion zeigt. Danach geht es zurück an die alte Stelle",
+        Tooltip = "Nötig, damit E gedrückt werden kann, wenn du weiter weg bist. Danach geht es zurück an die alte Stelle",
     })
     Box:AddButton({ Text = "Jetzt auslösen (Test, kann 1 Gem kosten)", Func = function()
         task.spawn(function()
