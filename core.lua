@@ -176,101 +176,12 @@ return function(ctx)
         return U.BringToScrapper(U.GemItems, 0.1)
     end
 
-    ------------------------------------------------------------------
-    -- E-Prompt einer Maschine auslösen, OHNE den Spieler zu bewegen. Die Reichweite des Prompts wird dafür
-    -- kurz lokal hochgesetzt. Ob der Server auch aus der Ferne mitmacht, entscheidet das Spiel.
-    -- opts.reacted:  optional, function() -> true, wenn das Spiel schon reagiert hat
-    -- opts.after:    optional, läuft nach erfolgreichem Auslösen
-    -- Gibt (ausgelöst?, Text) zurück. Es läuft immer nur ein Prompt gleichzeitig.
-    ------------------------------------------------------------------
-    local promptBusy = false
-
-    local function findPrompt(model)
-        local fallback
-        for _, object in ipairs(model:GetDescendants()) do
-            if object:IsA("ProximityPrompt") and object.Enabled then
-                if object.Name == "ProximityInteraction" then return object end
-                fallback = fallback or object
-            end
-        end
-        return fallback
-    end
-
     -- Abstand Spieler <-> Objekt in studs (nil = nicht geladen)
     function U.DistanceTo(object)
         local char = game:GetService("Players").LocalPlayer.Character
         local root = char and char:FindFirstChild("HumanoidRootPart")
         local cf = U.CFrameOf(object)
         return root and cf and (root.Position - cf.Position).Magnitude or nil
-    end
-
-    local function pressPrompt(model, opts)
-        local prompt = findPrompt(model)
-        if not prompt then return false, "kein E-Prompt gefunden" end
-
-        local range, sight = prompt.MaxActivationDistance, prompt.RequiresLineOfSight
-        local near = (U.DistanceTo(model) or math.huge) <= range
-        local triggered = false
-        local conn = prompt.Triggered:Connect(function() triggered = true end)
-
-        local function wait(seconds)
-            local start = os.clock()
-            while os.clock() - start < seconds do
-                if triggered or (opts.reacted and opts.reacted()) then return true end
-                task.wait(0.05)
-            end
-            return triggered
-        end
-
-        local hold = prompt.HoldDuration + 0.2
-        local methods = {
-            { "Prompt", function() -- offizieller Weg: Taste am Prompt gedrückt halten
-                prompt:InputHoldBegin()
-                wait(hold)
-                prompt:InputHoldEnd()
-            end },
-            { "fireproximityprompt", function()
-                if type(fireproximityprompt) == "function" then fireproximityprompt(prompt) end
-            end },
-        }
-        if near then -- echter Tastendruck nur direkt davor, sonst träfe E etwas anderes
-            table.insert(methods, { "Taste", function()
-                local vim = game:GetService("VirtualInputManager")
-                vim:SendKeyEvent(true, prompt.KeyboardKeyCode, false, game)
-                task.wait(hold)
-                vim:SendKeyEvent(false, prompt.KeyboardKeyCode, false, game)
-            end })
-        end
-
-        local name
-        local ok, err = pcall(function()
-            prompt.MaxActivationDistance = 100000
-            prompt.RequiresLineOfSight = false
-            task.wait(0.2)
-            for _, method in ipairs(methods) do
-                local fine, problem = pcall(method[2])
-                if not fine then U.Log("Prompt", method[1], "Fehler:", problem) end
-                if wait(0.7) then name = method[1] break end
-            end
-        end)
-        conn:Disconnect()
-        pcall(function()
-            prompt.MaxActivationDistance = range
-            prompt.RequiresLineOfSight = sight
-        end)
-        if not ok then return false, "Fehler: " .. tostring(err) end
-        if not name then return false, "E-Prompt hat nicht reagiert" end
-        if opts.after then opts.after() end
-        return true, name
-    end
-
-    function U.PressPrompt(model, opts)
-        if promptBusy then return false, "anderer E-Prompt läuft gerade" end
-        promptBusy = true
-        local ok, pressed, note = pcall(pressPrompt, model, opts or {})
-        promptBusy = false
-        if not ok then return false, "Fehler: " .. tostring(pressed) end
-        return pressed, note
     end
 
     ------------------------------------------------------------------
