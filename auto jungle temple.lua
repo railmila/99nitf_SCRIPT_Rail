@@ -252,7 +252,7 @@ return function(ctx)
         local lastCount, stableSince, lastShown = -1, os.clock(), -1
         while os.clock() - t0 < seconds do
             if not isOn() then return false end
-            local _, n = U.Collect(U.GemItems)
+            local _, n = U.Collect(U.GemItems, true)
             n = n or 0
             if n ~= lastCount then
                 lastCount, stableSince = n, os.clock()

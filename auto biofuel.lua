@@ -72,7 +72,7 @@ return function(ctx)
     local warnedNoRemote = false
 
     local function step()
-        local items, n = U.Collect(BiofuelItems)
+        local items, n = U.Collect(BiofuelItems, true)
         if n == 0 then return end
 
         local remote = getRemote()

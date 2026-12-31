@@ -1,10 +1,12 @@
--- 99 Nights Hub | Modul: Bring Item v2 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Bring Item v3 (Luau, Obsidian UI)
 -- Braucht das Core-Modul.
 -- Holt alle geladenen Items mit dem eingegebenen Namen zu dir. Groß- und Kleinschreibung ist egal. Gibt es keinen
 -- genauen Treffer, zählen alle Items, in deren Name der Text vorkommt.
 -- Das Dropdown zeigt alle Items, die gerade geladen sind (mit Anzahl), darunter die gespeicherten Namen, von denen
 -- gerade nichts geladen ist. Es aktualisiert sich alle 3 s, solange es zugeklappt ist.
 -- Namen, zu denen etwas gefunden wurde, werden gespeichert (99NightsHub/bring-items.json).
+-- Schalter "Items aus dem Stronghold bringen": aus = nichts, was im Stronghold liegt, wird gebracht. Gilt auch für
+-- Auto Gems, Scrap, Wood, Biofuel, Campfire, Cook und Jungle Temple (U.CanBring im Core).
 -- Der Slider begrenzt, wie viele Items ein Druck auf den Knopf insgesamt holt (0 = alle).
 
 return function(ctx)
@@ -12,7 +14,7 @@ return function(ctx)
     local HttpService = game:GetService("HttpService")
     local Player = game:GetService("Players").LocalPlayer
     local U = ctx.Util
-    if not (U and U.TeleportItem and U.Index and U.CFrameOf) then
+    if not (U and U.TeleportItem and U.Index and U.CFrameOf and U.CanBring) then
         Library:Notify("Bring Item: Core-Modul fehlt oder ist zu alt", 5)
         return
     end
@@ -68,6 +70,10 @@ return function(ctx)
     ------------------------------------------------------------------
     -- Dropdown: geladene Items, dann gespeicherte Namen ohne geladenes Item
     ------------------------------------------------------------------
+    local function canTake(item)
+        return item.Parent == U.Items and not FIXED[item:GetAttribute("Interaction")] and U.CanBring(item)
+    end
+
     local function byName(a, b)
         return string.lower(a) < string.lower(b)
     end
@@ -78,7 +84,7 @@ return function(ctx)
         for name, set in pairs(U.Index) do
             local n = 0
             for item in pairs(set) do
-                if item.Parent == U.Items and not FIXED[item:GetAttribute("Interaction")] then n += 1 end
+                if canTake(item) then n += 1 end
             end
             if n > 0 then
                 counts[name] = n
@@ -125,7 +131,7 @@ return function(ctx)
             local list = lower == wanted and exact or string.find(lower, wanted, 1, true) and partial or nil
             if list then
                 for item in pairs(set) do
-                    if item.Parent == U.Items and not FIXED[item:GetAttribute("Interaction")] then
+                    if canTake(item) then
                         list[#list + 1] = item
                         if list == exact then realName = name end
                     end
@@ -202,6 +208,11 @@ return function(ctx)
         Callback = function(name)
             if type(name) == "string" and name ~= "" then Options.BringName:SetValue(name) end
         end,
+    })
+    Box:AddToggle("BringStronghold", {
+        Text = "Items aus dem Stronghold bringen",
+        Default = true,
+        Tooltip = "Aus = Items im Stronghold bleiben liegen. Gilt für alles, was Items bringt: Bring Item, Gems, Scrap, Wood, Biofuel, Campfire, Cook, Jungle Temple",
     })
     Box:AddSlider("BringMax", {
         Text = "Insgesamt holen (0 = alle)",

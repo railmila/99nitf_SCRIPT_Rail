@@ -7,7 +7,7 @@
 return function(ctx)
     local Library, Options = ctx.Library, ctx.Options
     local U = ctx.Util
-    if not (U and U.Loop and U.TeleportItemToScrapper and U.GetScrapperCFrame) then
+    if not (U and U.Loop and U.TeleportItemToScrapper and U.GetScrapperCFrame and U.CanBring) then
         Library:Notify("Auto Scrap: Core-Modul fehlt oder ist zu alt", 5)
         return
     end
@@ -26,7 +26,8 @@ return function(ctx)
         for _, item in ipairs(U.Items:GetChildren()) do
             local value = tonumber(item:GetAttribute("Scrappable")) or 0
             local last = sentAt[item]
-            if value > 0 and item.Parent == U.Items and not (last and os.clock() - last < RESEND_AFTER) then
+            if value > 0 and item.Parent == U.Items and not (last and os.clock() - last < RESEND_AFTER)
+                and U.CanBring(item) then
                 sentAt[item] = os.clock()
                 U.TeleportItemToScrapper(item, scrapper)
                 count += 1

@@ -137,7 +137,7 @@ return function(ctx)
     -- Button "Instant Campfire": ALLE Brennstoff-Items auf einmal.
     -- Gibt die Anzahl behandelter Items zurück (nil = Feuer nicht gefunden).
     local function InstantCampfireItems()
-        local items, n = U.Collect(buildItemSet())
+        local items, n = U.Collect(buildItemSet(), true)
         if n == 0 then return 0 end
 
         local plan = prepareBurn()
@@ -157,7 +157,7 @@ return function(ctx)
     local badAt = setmetatable({}, { __mode = "k" }) -- Item -> os.clock(), seit wann es nicht verbrannt wird
 
     local function nextItem()
-        local items, n = U.Collect(buildItemSet())
+        local items, n = U.Collect(buildItemSet(), true)
         local now = os.clock()
         for i = 1, n do
             local item = items[i]

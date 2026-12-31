@@ -349,7 +349,7 @@ return function(ctx)
 
         local free = {}
         if #due > 0 then
-            local items, n = U.Collect(selectedFoodNames())
+            local items, n = U.Collect(selectedFoodNames(), true)
             for i = 1, n do
                 local item = items[i]
                 local t = sentAt[item]

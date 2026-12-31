@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Core v3 (Luau)
+-- 99 Nights Hub | Modul: Core v4 (Luau)
 -- MUSS als ERSTES Modul geladen werden. Stellt gemeinsame Helfer in ctx.Util bereit.
 -- Optimiert: Workspace.Items wird einmal indexiert (ChildAdded/ChildRemoved) statt dauernd
 -- per GetChildren() durchsucht; Positionen werden gecacht; Loops schlafen statt zu pollen.
@@ -73,13 +73,14 @@ return function(ctx)
     end)
 
     -- Snapshot-Array aller Items, deren Name in namesSet steht (sicher bei Yield). Gibt (array, anzahl) zurück.
-    function U.Collect(namesSet)
+    -- forBring = true: nur Items, die gebracht werden dürfen (U.CanBring)
+    function U.Collect(namesSet, forBring)
         local out, n = {}, 0
         for name in pairs(namesSet) do
             local set = Index[name]
             if set then
                 for item in pairs(set) do
-                    if item.Parent then
+                    if item.Parent and not (forBring and not U.CanBring(item)) then
                         n += 1
                         out[n] = item
                     end
@@ -138,6 +139,48 @@ return function(ctx)
     function U.GetCampfireCFrame() return cachedCFrame("campfire", CAMPFIRE_PATH) end
 
     ------------------------------------------------------------------
+    -- Stronghold: liegt eine Position im Gebäude?
+    -- Aus 4 Dumps gemessen: das Gebäude ist in jeder Welt gleich, nur um 90° gedreht. Die Richtung vom Stronghold
+    -- zum Teilmodell "Building" ist immer (22, 96) und verrät die Drehung. Das klappt auch, wenn das Gebäude erst
+    -- teilweise geladen ist. Danach bleibt die Lage gemerkt, sie ändert sich im Server nicht mehr.
+    ------------------------------------------------------------------
+    local BUILDING_X, BUILDING_Z = 22, 96
+    local SH_MIN, SH_MAX = Vector3.new(-11, -8, -26), Vector3.new(100, 80, 101)
+    local SH_RADIUS = 145 -- studs, gilt nur, solange die Drehung noch unbekannt ist
+    local shPos, shCos, shSin
+
+    local function findStronghold()
+        local model = U.Path(WS, "Map", "Landmarks", "Stronghold")
+        local origin = U.CFrameOf(model)
+        if not origin then return end
+        shPos = origin.Position
+        local building = U.CFrameOf(model:FindFirstChild("Building"))
+        if not building then return end
+        local x, z = building.Position.X - shPos.X, building.Position.Z - shPos.Z
+        local length = x * x + z * z
+        if math.abs(math.sqrt(length) - math.sqrt(BUILDING_X ^ 2 + BUILDING_Z ^ 2)) > 3 then return end
+        shCos = (BUILDING_X * x + BUILDING_Z * z) / length
+        shSin = (BUILDING_Z * x - BUILDING_X * z) / length
+    end
+
+    function U.InStronghold(position)
+        if not shCos then findStronghold() end
+        if not shPos then return false end
+        local x, y, z = position.X - shPos.X, position.Y - shPos.Y, position.Z - shPos.Z
+        if not shCos then return x * x + z * z <= SH_RADIUS * SH_RADIUS end
+        x, z = x * shCos - z * shSin, x * shSin + z * shCos
+        return x >= SH_MIN.X and x <= SH_MAX.X and y >= SH_MIN.Y and y <= SH_MAX.Y and z >= SH_MIN.Z and z <= SH_MAX.Z
+    end
+
+    -- Darf dieses Item gebracht werden? Schalter "Items aus dem Stronghold bringen" im Modul Bring Item.
+    function U.CanBring(item)
+        local toggle = Toggles.BringStronghold
+        if not toggle or toggle.Value then return true end
+        local cf = U.CFrameOf(item)
+        return not (cf and U.InStronghold(cf.Position))
+    end
+
+    ------------------------------------------------------------------
     -- Item-Teleport
     ------------------------------------------------------------------
     function U.TeleportItem(item, targetCFrame)
@@ -162,7 +205,7 @@ return function(ctx)
 
     -- Alle Items aus namesSet zum Scrapper bringen; gibt die Anzahl zurück (nil = Scrapper fehlt)
     function U.BringToScrapper(namesSet, delay)
-        local items, n = U.Collect(namesSet)
+        local items, n = U.Collect(namesSet, true)
         if n == 0 then return 0 end
         local scrapperCFrame = U.GetScrapperCFrame()
         if not scrapperCFrame then return nil end
