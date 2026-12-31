@@ -1,6 +1,7 @@
--- 99 Nights Hub | Modul: Auto Recycler v5 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Recycler v6 (Luau, Obsidian UI)
 -- Braucht das Core-Modul und einen gebauten Recycler.
 -- Wandelt Gems of the Forest in Cultist Gems um (Nachschub für Auto Night Skip).
+-- Recycelt, solange mehr Gems of the Forest da sind, als behalten werden sollen (Slider), egal wie viele Cultist Gems es gibt.
 -- Läuft Auto Build, bleiben die Gems liegen, die es noch für die Base braucht (U.BuildReserve).
 -- Kein Teleport, kein E-Prompt, kein Anlernen nötig.
 --
@@ -98,7 +99,7 @@ return function(ctx)
         local reserved = U.BuildReserve and U.BuildReserve() or 0
         if not target then
             lastResult = "kein Recycler gefunden (nicht gebaut oder nicht geladen)"
-        elseif total("TotalGems") < Options.RecycleBelow.Value and total(MATERIAL) > math.max(Options.RecycleKeep.Value, reserved) then
+        elseif total(MATERIAL) > math.max(Options.RecycleKeep.Value, reserved) then
             local closer = failedAt ~= nil and (U.DistanceTo(target) or math.huge) < failedAt - CLOSER
             if closer or os.clock() >= nextTry then recycle() end
         end
@@ -122,7 +123,6 @@ return function(ctx)
             end
         end,
     })
-    Box:AddSlider("RecycleBelow", { Text = "Nur bei weniger Cultist Gems als", Default = 10, Min = 1, Max = 100, Rounding = 0 })
     Box:AddSlider("RecycleKeep", { Text = "Gems of the Forest behalten", Default = 0, Min = 0, Max = 20, Rounding = 0 })
     Box:AddButton({ Text = "Jetzt 1 recyceln (Test)", Func = function()
         task.spawn(function()
