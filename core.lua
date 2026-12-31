@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Core v2 (Luau)
+-- 99 Nights Hub | Modul: Core v3 (Luau)
 -- MUSS als ERSTES Modul geladen werden. Stellt gemeinsame Helfer in ctx.Util bereit.
 -- Optimiert: Workspace.Items wird einmal indexiert (ChildAdded/ChildRemoved) statt dauernd
 -- per GetChildren() durchsucht; Positionen werden gecacht; Loops schlafen statt zu pollen.
@@ -7,6 +7,7 @@ return function(ctx)
     local Library, Toggles = ctx.Library, ctx.Toggles
     local RS = game:GetService("ReplicatedStorage")
     local WS = game:GetService("Workspace")
+    local RunService = game:GetService("RunService")
 
     local U = ctx.Util or {}
     ctx.Util = U
@@ -182,6 +183,60 @@ return function(ctx)
         local root = char and char:FindFirstChild("HumanoidRootPart")
         local cf = U.CFrameOf(object)
         return root and cf and (root.Position - cf.Position).Magnitude or nil
+    end
+
+    ------------------------------------------------------------------
+    -- Flug: jeden Frame ein Stück Richtung Ziel, am Ziel wird die Position gehalten. Der Charakter wird nicht
+    -- verankert, sonst bekommt der Server die Bewegung nicht mit. Kollision ist währenddessen aus.
+    -- Es fliegt immer nur ein Modul: solange U.Flying gesetzt ist, warten die anderen.
+    ------------------------------------------------------------------
+    function U.StartFlight(root, humanoid, getSpeed)
+        local flight = { goal = root.CFrame }
+        local solid = {}
+        humanoid.Sit = false
+        U.Flying = true
+        local connections = {
+            RunService.Stepped:Connect(function()
+                for _, part in ipairs(root.Parent and root.Parent:GetDescendants() or {}) do
+                    if part:IsA("BasePart") and part.CanCollide then
+                        solid[part] = true
+                        part.CanCollide = false
+                    end
+                end
+            end),
+            RunService.Heartbeat:Connect(function(dt)
+                if not root.Parent then return end
+                local way = flight.goal.Position - root.Position
+                local stepSize = getSpeed() * dt
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+                if way.Magnitude <= stepSize then
+                    root.CFrame = flight.goal
+                else
+                    root.CFrame = flight.goal.Rotation + root.Position + way.Unit * stepSize
+                end
+            end),
+        }
+        function flight.alive() return root.Parent ~= nil and humanoid.Health > 0 end
+        -- check (optional) beendet den Flug vorzeitig. Rückgabe: Ergebnis von check oder true, nil = gestorben
+        function flight.to(goal, check)
+            flight.goal = goal
+            while flight.alive() do
+                local value = check and check()
+                if value then return value end
+                if (root.Position - goal.Position).Magnitude < 1 then return true end
+                task.wait()
+            end
+            return nil
+        end
+        function flight.stop()
+            U.Flying = false
+            for _, connection in ipairs(connections) do connection:Disconnect() end
+            for part in pairs(solid) do
+                if part.Parent then part.CanCollide = true end
+            end
+        end
+        return flight
     end
 
     ------------------------------------------------------------------

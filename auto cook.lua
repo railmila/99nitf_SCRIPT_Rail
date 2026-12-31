@@ -1,4 +1,5 @@
--- 99 Nights Hub | Modul: Auto Cook v8 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Cook v9 (Luau, Obsidian UI)
+-- v9: Berry, Strawberry und Chilli sind anfangs nicht ausgewählt, Abhol-Wartezeit und Pause stehen auf dem Minimum.
 -- v8: Positionen aller Stationen speichern und sperren. Ist die Sperre an, geht das Essen immer an die gespeicherten
 --     Stellen, egal ob eine Station inzwischen woanders steht oder nicht geladen ist. Gilt für den aktuellen Server
 --     und übersteht dort Modul-Reload und Neustart des Hubs (Datei 99NightsHub/cook-positions.json).
@@ -50,6 +51,7 @@ return function(ctx)
         { "Strawberry", { "Strawberry" } },
         { "Chilli", { "Chilli", "Chili" } },
     }
+    local OFF_BY_DEFAULT = { ["Berry"] = true, ["Strawberry"] = true, ["Chilli"] = true }
     local FoodLabels = {}
     for i, f in ipairs(FOODS) do FoodLabels[i] = f[1] end
 
@@ -414,21 +416,23 @@ return function(ctx)
         Default = {},
     })
     Box:AddSlider("CookChefInterval", { Text = "Chefs Station: Kochzeit", Default = 6, Min = 3, Max = 30, Rounding = 0, Suffix = "s" })
-    Box:AddSlider("CookChefBlock", { Text = "Chefs Station: max. Warten auf Abholung", Default = 20, Min = 3, Max = 120, Rounding = 0, Suffix = "s" })
-    Box:AddSlider("CookChefRetry", { Text = "Chefs Station: Pause nach 3 Fehlversuchen", Default = 30, Min = 3, Max = 120, Rounding = 0, Suffix = "s" })
+    Box:AddSlider("CookChefBlock", { Text = "Chefs Station: max. Warten auf Abholung", Default = 3, Min = 3, Max = 120, Rounding = 0, Suffix = "s" })
+    Box:AddSlider("CookChefRetry", { Text = "Chefs Station: Pause nach 3 Fehlversuchen", Default = 3, Min = 3, Max = 120, Rounding = 0, Suffix = "s" })
     Box:AddSlider("CookPotInterval", { Text = "Crock Pot: Kochzeit", Default = 12, Min = 3, Max = 60, Rounding = 0, Suffix = "s" })
-    Box:AddSlider("CookPotBlock", { Text = "Crock Pot: max. Warten auf Abholung", Default = 20, Min = 3, Max = 120, Rounding = 0, Suffix = "s" })
-    Box:AddSlider("CookPotRetry", { Text = "Crock Pot: Pause nach 3 Fehlversuchen", Default = 30, Min = 3, Max = 120, Rounding = 0, Suffix = "s" })
+    Box:AddSlider("CookPotBlock", { Text = "Crock Pot: max. Warten auf Abholung", Default = 3, Min = 3, Max = 120, Rounding = 0, Suffix = "s" })
+    Box:AddSlider("CookPotRetry", { Text = "Crock Pot: Pause nach 3 Fehlversuchen", Default = 3, Min = 3, Max = 120, Rounding = 0, Suffix = "s" })
     Box:AddButton({
         Text = "Jetzt alle Stationen füllen",
         Func = function() task.spawn(function() pcall(cookTick, true) end) end,
     })
     Status = Box:AddLabel("Cook: -", true)
 
-    -- Standardmäßig alle Sorten auswählen (wird bei Reload / Config durch gespeicherte Werte überschrieben)
+    -- Standardmäßig alle Sorten außer OFF_BY_DEFAULT auswählen (wird bei Reload / Config durch gespeicherte Werte überschrieben)
     pcall(function()
         local all = {}
-        for _, label in ipairs(FoodLabels) do all[label] = true end
+        for _, label in ipairs(FoodLabels) do
+            if not OFF_BY_DEFAULT[label] then all[label] = true end
+        end
         Options.CookFoods:SetValue(all)
     end)
 end

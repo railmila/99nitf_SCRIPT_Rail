@@ -18,10 +18,9 @@ return function(ctx)
     local Library, Options, Toggles = ctx.Library, ctx.Options, ctx.Toggles
     local Players = game:GetService("Players")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
-    local RunService = game:GetService("RunService")
     local Player = Players.LocalPlayer
     local U = ctx.Util
-    if not (U and U.Start and U.Stop and U.CFrameOf and U.Path and U.Loop) then
+    if not (U and U.Start and U.Stop and U.CFrameOf and U.Path and U.Loop and U.StartFlight) then
         Library:Notify("Auto Kinder: Core-Modul fehlt oder ist zu alt", 5)
         return
     end
@@ -177,55 +176,6 @@ return function(ctx)
         waitFor(CALL_TIMEOUT, function() return done end)
     end
 
-    -- Flug: jeden Frame ein Stück Richtung Ziel, am Ziel wird die Position gehalten. Der Charakter wird nicht
-    -- verankert, sonst bekommt der Server die Bewegung nicht mit. Kollision ist währenddessen aus.
-    local function startFlight(root, humanoid)
-        local flight = { goal = root.CFrame }
-        local solid = {}
-        humanoid.Sit = false
-        local connections = {
-            RunService.Stepped:Connect(function()
-                for _, part in ipairs(root.Parent and root.Parent:GetDescendants() or {}) do
-                    if part:IsA("BasePart") and part.CanCollide then
-                        solid[part] = true
-                        part.CanCollide = false
-                    end
-                end
-            end),
-            RunService.Heartbeat:Connect(function(dt)
-                if not root.Parent then return end
-                local way = flight.goal.Position - root.Position
-                local stepSize = Options.KidsSpeed.Value * dt
-                root.AssemblyLinearVelocity = Vector3.zero
-                root.AssemblyAngularVelocity = Vector3.zero
-                if way.Magnitude <= stepSize then
-                    root.CFrame = flight.goal
-                else
-                    root.CFrame = flight.goal.Rotation + root.Position + way.Unit * stepSize
-                end
-            end),
-        }
-        function flight.alive() return root.Parent ~= nil and humanoid.Health > 0 end
-        -- check (optional) beendet den Flug vorzeitig. Rückgabe: Ergebnis von check oder true, nil = gestorben
-        function flight.to(goal, check)
-            flight.goal = goal
-            while flight.alive() do
-                local value = check and check()
-                if value then return value end
-                if (root.Position - goal.Position).Magnitude < 1 then return true end
-                task.wait()
-            end
-            return nil
-        end
-        function flight.stop()
-            for _, connection in ipairs(connections) do connection:Disconnect() end
-            for part in pairs(solid) do
-                if part.Parent then part.CanCollide = true end
-            end
-        end
-        return flight
-    end
-
     -- kürzester Weg start -> höchstens count Kinder -> Base
     local function bestRoute(start, home, kids, count)
         local best, bestLength
@@ -342,7 +292,7 @@ return function(ctx)
             return
         end
 
-        local flight = startFlight(root, humanoid)
+        local flight = U.StartFlight(root, humanoid, function() return Options.KidsSpeed.Value end)
         local ok, err = pcall(function()
             for _, kid in ipairs(count > 0 and bestRoute(root.Position, rescue.Position, kids, count) or {}) do
                 if not active() then break end
@@ -379,7 +329,7 @@ return function(ctx)
     end
 
     local function run()
-        if busy then return end
+        if busy or U.Flying then return end
         busy = true
         pcall(function()
             local kids = openKids()
