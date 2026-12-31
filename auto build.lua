@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Auto Build v4 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Build v5 (Luau, Obsidian UI)
 -- Braucht das Core-Modul.
 -- Kauft die Base in fester Reihenfolge, stellt alles hin und zeigt, wie viel Material bis zum Ende noch fehlt.
 --
@@ -16,12 +16,13 @@
 -- Der Recycler steht früh, Auto Recycler darf aber die Gems of the Forest nicht aufbrauchen, die hier noch nötig sind
 --   (U.BuildReserve).
 -- Blueprints, die schon im Inventar liegen, werden zuerst benutzt und nicht neu gekauft.
+-- Dazu ein Teleport zu jedem Wood Rain Storage (Liste + Knopf + Offsets, nur auf Knopfdruck).
 -- Plätze: DEFAULT_SPOTS (aufgenommene Base). Eigene Aufnahmen aus dem Platz-Recorder haben Vorrang.
 -- Jeder Platz wird an die aktuelle Welt angepasst: Lage und Drehung des Lagers (Lagerfeuer + Richtung zur
 --   Crafting Bench) und Bodenhöhe.
 
 return function(ctx)
-    local Library, Toggles = ctx.Library, ctx.Toggles
+    local Library, Options, Toggles = ctx.Library, ctx.Options, ctx.Toggles
     local HttpService = game:GetService("HttpService")
     local Players = game:GetService("Players")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -650,10 +651,134 @@ return function(ctx)
     Material = Box:AddLabel("Material: -", true)
     show("bereit")
 
+    ------------------------------------------------------------------
+    -- Teleport zu den Wood Rain Storages
+    ------------------------------------------------------------------
+    local STORAGE = "Wood Rain Storage"
+    local STORAGE_HEIGHT = 5.35  -- studs, Mittelpunkt des Storage über dem Boden
+    local PAIR_DIST = 9          -- studs, so nah stehen zwei Storages höchstens, die ein Paar bilden (gemessen 6)
+    local TP_LOAD_WAIT = 5       -- s, so lange bleibt man stehen, bis das Lager geladen ist
+
+    local storages, storageNames = {}, {} -- [Name in der Liste] = CFrame
+    local StorageStatus
+
+    -- Zwei nahe Storages sind ein Paar, sortiert nach Abstand zum Lagerfeuer. Ist das Lager nicht geladen, bleibt
+    -- die letzte Liste stehen, damit der Teleport auch von weit weg geht.
+    local function refreshStorages()
+        if not nearFire() then return end
+        local fire = U.GetCampfireCFrame().Position
+        local list, links, groups, inPair = {}, {}, {}, {}
+        for _, model in ipairs(getBuilt(STORAGE)) do
+            local cf = U.CFrameOf(model)
+            if cf then list[#list + 1] = cf end
+        end
+        for i = 1, #list do
+            for j = i + 1, #list do
+                local dist = flatDistance(list[i].Position, list[j].Position)
+                if dist <= PAIR_DIST then links[#links + 1] = { i, j, dist } end
+            end
+        end
+        table.sort(links, function(a, b) return a[3] < b[3] end)
+        local function addGroup(...)
+            local group = { ... }
+            table.sort(group, function(a, b)
+                if math.abs(a.X - b.X) > 0.5 then return a.X < b.X end
+                return a.Z < b.Z
+            end)
+            local middle = (group[1].Position + group[#group].Position) / 2
+            groups[#groups + 1] = { list = group, dist = flatDistance(middle, fire) }
+        end
+        for _, link in ipairs(links) do
+            local a, b = link[1], link[2]
+            if not inPair[a] and not inPair[b] then
+                inPair[a], inPair[b] = true, true
+                addGroup(list[a], list[b])
+            end
+        end
+        for i, cf in ipairs(list) do
+            if not inPair[i] then addGroup(cf) end
+        end
+        table.sort(groups, function(a, b) return a.dist < b.dist end)
+
+        table.clear(storages)
+        local names, pairNo, singleNo = {}, 0, 0
+        local function add(name, cf)
+            names[#names + 1] = name
+            storages[name] = cf
+        end
+        for _, group in ipairs(groups) do
+            if #group.list == 2 then
+                pairNo += 1
+                add("Paar " .. pairNo .. " A", group.list[1])
+                add("Paar " .. pairNo .. " B", group.list[2])
+            else
+                singleNo += 1
+                add("Einzeln " .. singleNo, group.list[1])
+            end
+        end
+        if table.concat(names, ",") ~= table.concat(storageNames, ",") then
+            storageNames = names
+            Options.StorageTarget:SetValues(names)
+            U.SetLabel(StorageStatus, "Storages gefunden: " .. #names)
+        end
+    end
+
+    -- Ziel mit Offsets, aus Sicht des Storage: vorne ist die Seite, an der man Holz einlegt / entnimmt
+    local function storageGoal(cf)
+        local front = cf.Rotation * Vector3.new(0, 0, 1)
+        local side = cf.Rotation * Vector3.new(1, 0, 0)
+        local forward = Options.StorageForward.Value
+        local base = Vector3.new(cf.Position.X, cf.Position.Y - STORAGE_HEIGHT, cf.Position.Z)
+        local goal = base + front * forward + side * Options.StorageSide.Value
+            + Vector3.new(0, Options.StorageHeight.Value, 0)
+        return CFrame.lookAt(goal, goal + front * (forward < 0 and 1 or -1)) -- Blick zum Storage
+    end
+
+    local function teleportToStorage()
+        pcall(refreshStorages)
+        local name = Options.StorageTarget.Value
+        local cf = name and storages[name]
+        local char = Player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+        if not cf then
+            Library:Notify(#storageNames == 0 and "Kein Wood Rain Storage gefunden" or "Erst ein Storage in der Liste auswählen", 4)
+            return
+        end
+        if not (root and humanoid and humanoid.Health > 0) then
+            Library:Notify("Storage-Teleport: dein Charakter fehlt", 4)
+            return
+        end
+        humanoid.Sit = false
+        root.CFrame = storageGoal(cf)
+        root.AssemblyLinearVelocity = Vector3.zero
+        U.SetLabel(StorageStatus, "zuletzt: " .. name)
+        if #getBuilt(STORAGE) == 0 then -- Lager noch nicht geladen: nicht durch den Boden fallen
+            root.Anchored = true
+            waitFor(TP_LOAD_WAIT, function() return #getBuilt(STORAGE) > 0 end)
+            root.Anchored = false
+        end
+    end
+
+    local StorageBox = (ctx.Tabs.Survival or ctx.Tabs.Main):AddRightGroupbox("Wood Rain Storage Teleport")
+    StorageBox:AddDropdown("StorageTarget", {
+        Text = "Storage",
+        Values = {},
+        AllowNull = true,
+        Tooltip = "Paar 1 steht am nächsten am Lagerfeuer. A und B sind die zwei Storages eines Paars",
+    })
+    StorageBox:AddButton({ Text = "Hin teleportieren", Func = function() task.spawn(teleportToStorage) end })
+    StorageBox:AddSlider("StorageForward", { Text = "Offset vor / zurück", Default = 3, Min = -15, Max = 15, Rounding = 1,
+        Suffix = " studs", Tooltip = "3 = genau zwischen den beiden Storages eines Paars" })
+    StorageBox:AddSlider("StorageSide", { Text = "Offset links / rechts", Default = 0, Min = -15, Max = 15, Rounding = 1, Suffix = " studs" })
+    StorageBox:AddSlider("StorageHeight", { Text = "Offset Höhe über dem Boden", Default = 3, Min = 0, Max = 30, Rounding = 1, Suffix = " studs" })
+    StorageStatus = StorageBox:AddLabel("Storages gefunden: 0", true)
+
     -- Zähler läuft immer mit, auch wenn Auto Build aus ist
     task.spawn(function()
         while not Library.Unloaded do
             pcall(function() U.SetLabel(Material, getTable() and materialText() or "Material: Rezepte nicht gefunden") end)
+            pcall(refreshStorages)
             task.wait(1)
         end
     end)
