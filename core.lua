@@ -20,7 +20,7 @@ return function(ctx)
     -- Mahlzeiten, die wie Stew behandelt werden (Priorität = Reihenfolge)
     U.Meals = { ["Stew"] = true, ["Pumpkin Soup"] = true, ["Steak Dinner"] = true }
     U.MealOrder = { "Stew", "Pumpkin Soup", "Steak Dinner" }
-    U.GemItems = { ["Cultist Gem"] = true, ["Gem of the Forest Fragment"] = true }
+    U.GemItems = { ["Cultist Gem"] = true, ["Gem of the Forest Fragment"] = true, ["Gem of the Forest"] = true }
 
     local function signal(conn)
         if Library.GiveSignal then Library:GiveSignal(conn) end

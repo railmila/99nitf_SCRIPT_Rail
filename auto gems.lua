@@ -19,6 +19,7 @@ return function(ctx)
     Box:AddToggle("AutoGems", {
         Text = "Auto Bring Gems",
         Default = false,
+        Tooltip = "Bringt geladene Cultist Gems und Gems of the Forest (auch Fragmente) zum Scrapper",
         Callback = function(v) if v then start() end end,
     })
     Box:AddSlider("GemsInterval", { Text = "Intervall", Default = 30, Min = 5, Max = 120, Rounding = 0, Suffix = "s" })

@@ -2,10 +2,10 @@
 -- RAM-Cleanup jede Minute + FPS-Boost. Eigenständig (nutzt Core-Cleanup-Hooks, falls vorhanden).
 --
 -- RAM & Cleanup:
---   * Auto-RAM-Cleanup (Standard: jede Minute): ruft alle Cleanup-Hooks der Module auf
+--   * Auto-RAM-Cleanup (Standard: aus, Intervall 60 s): ruft alle Cleanup-Hooks der Module auf
 --     (verwaiste Item-Index-Einträge etc.) und führt danach einen vollständigen Garbage-Collect aus.
 --   * Anzeige: Lua-Speicher und Gesamt-Client-Speicher.
--- FPS Boost (alles einzeln schaltbar):
+-- FPS Boost (alles einzeln schaltbar, Standard: aus):
 --   * Effekte entfernen: Partikel, Trails, Beams, Feuer/Rauch/Funken, Blur/Bloom/SunRays/DepthOfField
 --     (auch für neu erzeugte; nicht umkehrbar bis Rejoin),
 --   * Qualität senken (Level 1) + Schatten aus (umkehrbar),
@@ -171,7 +171,7 @@ return function(ctx)
                 terrain.WaterReflectance = orig.terrain[3]
             end
         end)
-        if type(sethiddenproperty) == "function" then
+        if type(sethiddenproperty) == "function" and (on or orig.terrain) then
             pcall(sethiddenproperty, terrain, "Decoration", not on)
         end
     end
@@ -213,7 +213,7 @@ return function(ctx)
 
     Left:AddToggle("AutoRamClear", {
         Text = "Auto-RAM-Cleanup",
-        Default = true,
+        Default = false,
         Tooltip = "Leert regelmäßig den Speicher (Cleanup-Hooks der Module + Garbage-Collect)",
         Callback = function(v) if v then startRamLoop() end end,
     })
@@ -223,18 +223,18 @@ return function(ctx)
     local Right = Tab:AddRightGroupbox("FPS Boost")
     Right:AddToggle("PerfEffects", {
         Text = "Effekte entfernen",
-        Default = true,
+        Default = false,
         Tooltip = "Partikel, Trails, Beams, Feuer, Rauch, Blur/Bloom (nicht umkehrbar bis Rejoin)",
         Callback = function(v) setEffects(v) end,
     })
     Right:AddToggle("PerfGraphics", {
         Text = "Qualität senken + Schatten aus",
-        Default = true,
+        Default = false,
         Callback = function(v) setGraphics(v) end,
     })
     Right:AddToggle("PerfTerrain", {
         Text = "Wasser/Terrain vereinfachen",
-        Default = true,
+        Default = false,
         Callback = function(v) setTerrain(v) end,
     })
     Right:AddToggle("PerfMaterials", {

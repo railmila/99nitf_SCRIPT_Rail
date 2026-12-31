@@ -410,7 +410,7 @@ return function(ctx)
     })
     Box:AddToggle("ZonePinAll", {
         Text = "Behalten: ganzer Workspace",
-        Default = true,
+        Default = false,
         Tooltip = "Aus = nur Workspace.Map. Ausgenommen: Items, Humanoid-Modelle, Camera, Terrain",
         Callback = function() if Toggles.ZonePin and Toggles.ZonePin.Value then startPin() end end,
     })
