@@ -1,6 +1,7 @@
--- 99 Nights Hub | Modul: Auto Recycler v4 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Recycler v5 (Luau, Obsidian UI)
 -- Braucht das Core-Modul und einen gebauten Recycler.
 -- Wandelt Gems of the Forest in Cultist Gems um (Nachschub für Auto Night Skip).
+-- Läuft Auto Build, bleiben die Gems liegen, die es noch für die Base braucht (U.BuildReserve).
 -- Kein Teleport, kein E-Prompt, kein Anlernen nötig.
 --
 -- Mit dem Recorder im Spiel gemessen (30.12.2026):
@@ -94,15 +95,17 @@ return function(ctx)
 
     local function step()
         local target = getMachine()
+        local reserved = U.BuildReserve and U.BuildReserve() or 0
         if not target then
             lastResult = "kein Recycler gefunden (nicht gebaut oder nicht geladen)"
-        elseif total("TotalGems") < Options.RecycleBelow.Value and total(MATERIAL) > Options.RecycleKeep.Value then
+        elseif total("TotalGems") < Options.RecycleBelow.Value and total(MATERIAL) > math.max(Options.RecycleKeep.Value, reserved) then
             local closer = failedAt ~= nil and (U.DistanceTo(target) or math.huge) < failedAt - CLOSER
             if closer or os.clock() >= nextTry then recycle() end
         end
         collectOutput()
-        U.SetLabel(Status, string.format("Forest Gems: %d | Cultist Gems: %d | recycelt: %d\n%s",
-            total(MATERIAL), total("TotalGems"), done, lastResult))
+        U.SetLabel(Status, string.format("Forest Gems: %d | Cultist Gems: %d | recycelt: %d%s\n%s",
+            total(MATERIAL), total("TotalGems"), done,
+            reserved > 0 and "\nfür Auto Build reserviert: " .. reserved or "", lastResult))
     end
 
     local start = U.Loop("AutoRecycler", function() return 1 end, step)

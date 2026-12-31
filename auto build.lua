@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Auto Build v3 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Build v4 (Luau, Obsidian UI)
 -- Braucht das Core-Modul.
 -- Kauft die Base in fester Reihenfolge, stellt alles hin und zeigt, wie viel Material bis zum Ende noch fehlt.
 --
@@ -12,13 +12,16 @@
 --   Alles ohne PlaceAnywhere geht nur im Umkreis des Lagerfeuers, der mit dem Feuer wächst
 -- NICHT bekannt: aus welcher Entfernung der Server Kaufen und Bauen erlaubt (gemessen bis 20 studs). Klappt es von
 --   weiter weg nicht, wartet das Modul, bis du näher dran bist.
+-- Reihenfolge: alle Bench-Stufen, Recycler, Farm Plots, Crock Pot, Betten, Temporal Accelerometer, Rest.
+-- Der Recycler steht früh, Auto Recycler darf aber die Gems of the Forest nicht aufbrauchen, die hier noch nötig sind
+--   (U.BuildReserve).
 -- Blueprints, die schon im Inventar liegen, werden zuerst benutzt und nicht neu gekauft.
 -- Plätze: DEFAULT_SPOTS (aufgenommene Base). Eigene Aufnahmen aus dem Platz-Recorder haben Vorrang.
 -- Jeder Platz wird an die aktuelle Welt angepasst: Lage und Drehung des Lagers (Lagerfeuer + Richtung zur
 --   Crafting Bench) und Bodenhöhe.
 
 return function(ctx)
-    local Library = ctx.Library
+    local Library, Toggles = ctx.Library, ctx.Toggles
     local HttpService = game:GetService("HttpService")
     local Players = game:GetService("Players")
     local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -31,25 +34,30 @@ return function(ctx)
 
     -- Reihenfolge von oben nach unten. bench = nur kaufen
     local PLAN = {
-        { name = "Old Bed",                need = 1 },
-        { name = "Map",                    need = 1 },
+        -- 1) alle Bench-Stufen, dann der Recycler
         { name = "Crafting Bench 2",       need = 1, bench = 2 },
+        { name = "Crafting Bench 3",       need = 1, bench = 3 },
+        { name = "Crafting Bench 4",       need = 1, bench = 4 },
+        { name = "Crafting Bench 5",       need = 1, bench = 5 },
+        { name = "Recycler",               need = 1 },
+        -- 2) Essen
+        { name = "Farm Plot",              need = 3 },
+        { name = "Crock Pot",              need = 1 },
+        -- 3) Betten
+        { name = "Old Bed",                need = 1 },
+        { name = "Regular Bed",            need = 1 },
+        { name = "Good Bed",               need = 1 },
+        { name = "Giant Bed",              need = 1 },
+        -- 4) Temporal Accelerometer
+        { name = "Temporal Accelerometer", need = 1 },
+        -- 5) Rest
+        { name = "Map",                    need = 1 },
         { name = "Compass",                need = 1 },
         { name = "Sun Dial",               need = 1 },
-        { name = "Regular Bed",            need = 1 },
-        { name = "Farm Plot",              need = 3 },
         { name = "Wood Rain Storage",      need = 6 },
-        { name = "Crafting Bench 3",       need = 1, bench = 3 },
         { name = "Lightning Rod",          need = 1 },
-        { name = "Crock Pot",              need = 1 },
-        { name = "Good Bed",               need = 1 },
         { name = "Biofuel Processor",      need = 1 },
-        { name = "Crafting Bench 4",       need = 1, bench = 4 },
         { name = "Oil Drill",              need = 1 },
-        { name = "Giant Bed",              need = 1 },
-        { name = "Crafting Bench 5",       need = 1, bench = 5 },
-        { name = "Temporal Accelerometer", need = 1 },
-        { name = "Recycler",               need = 1 }, -- zuletzt, sonst frisst Auto Recycler die Gems für die Teile davor
     }
     local PRICES = {
         { recipe = "WoodPrice",     camp = "TotalWood",      label = "Wood" },
@@ -355,6 +363,23 @@ return function(ctx)
         return table.concat(lines, "\n")
     end
 
+    -- Gems of the Forest, die Auto Recycler liegen lassen muss. Fehlen dem nächsten Teil Cultist Gems, ist
+    -- Recyceln genau richtig, dann wird nichts reserviert.
+    function U.BuildReserve()
+        if not Toggles.AutoBuild.Value or halted then return 0 end
+        local sum, first = 0, true
+        for _, item in ipairs(PLAN) do
+            local count = (fails[item.name] or 0) < MAX_FAILS and toBuy(item) or 0
+            local recipe = count > 0 and getRecipe(item.name)
+            if recipe then
+                if first and total("TotalGems") < (tonumber(recipe:GetAttribute("GemPrice")) or 0) then return 0 end
+                first = false
+                sum += count * (tonumber(recipe:GetAttribute("GreenGemPrice")) or 0)
+            end
+        end
+        return sum
+    end
+
     -- wahr, wenn alle Preise des Rezepts abgebucht wurden
     local function wasCharged(recipe, before)
         for i, price in ipairs(PRICES) do
@@ -610,7 +635,7 @@ return function(ctx)
     Box:AddToggle("AutoBuild", {
         Text = "Auto Buy + Auto Place",
         Default = false,
-        Tooltip = "Kauft der Reihe nach vom Old Bed bis zum Recycler. Blueprints im Inventar werden zuerst benutzt",
+        Tooltip = "Kauft erst alle Bench-Stufen und den Recycler, dann den Rest. Blueprints im Inventar werden zuerst benutzt",
         Callback = function(v)
             if v then
                 table.clear(fails)
