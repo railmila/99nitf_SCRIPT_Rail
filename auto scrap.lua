@@ -12,7 +12,7 @@ return function(ctx)
         return
     end
 
-    local RESEND_AFTER = 60 -- s, bis ein liegen gebliebenes Item noch einmal geschickt wird
+    local RESEND_AFTER = 10 -- s, bis ein liegen gebliebenes Item noch einmal geschickt wird
     local sentAt = setmetatable({}, { __mode = "k" })
     local Status
 
