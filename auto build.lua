@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Auto Build v5 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Auto Build v6 (Luau, Obsidian UI)
 -- Braucht das Core-Modul.
 -- Kauft die Base in fester Reihenfolge, stellt alles hin und zeigt, wie viel Material bis zum Ende noch fehlt.
 --
@@ -12,8 +12,13 @@
 --   Alles ohne PlaceAnywhere geht nur im Umkreis des Lagerfeuers, der mit dem Feuer wächst
 -- NICHT bekannt: aus welcher Entfernung der Server Kaufen und Bauen erlaubt (gemessen bis 20 studs). Klappt es von
 --   weiter weg nicht, wartet das Modul, bis du näher dran bist.
--- Reihenfolge: alle Bench-Stufen, Recycler, Farm Plots, Crock Pot, Betten, Temporal Accelerometer, Rest.
--- Der Recycler steht früh, Auto Recycler darf aber die Gems of the Forest nicht aufbrauchen, die hier noch nötig sind
+-- Reihenfolge (v6), wird bei jedem Durchlauf neu gewählt:
+--   reicht das Scrap im Lager für alles, was noch fehlt: Betten, Crock Pot, Farm Plots, dann der Rest
+--     (Bench-Stufen, Recycler, Temporal Accelerometer, ...)
+--   reicht es nicht: alle Bench-Stufen, Recycler, Farm Plots, Crock Pot, Betten, Temporal Accelerometer, Rest
+--   Braucht ein Teil eine höhere Crafting Bench, geht es mit dem nächsten Teil weiter (meist die nächste Bench-Stufe),
+--   danach kommt das Teil wieder zuerst dran.
+-- Steht der Recycler früh, Auto Recycler darf aber die Gems of the Forest nicht aufbrauchen, die hier noch nötig sind
 --   (U.BuildReserve).
 -- Blueprints, die schon im Inventar liegen, werden zuerst benutzt und nicht neu gekauft.
 -- Dazu ein Teleport zu jedem Wood Rain Storage (Liste + Knopf + Offsets, nur auf Knopfdruck).
@@ -33,7 +38,7 @@ return function(ctx)
         return
     end
 
-    -- Reihenfolge von oben nach unten. bench = nur kaufen
+    -- Reihenfolge von oben nach unten, wenn das Scrap nicht reicht. bench = nur kaufen
     local PLAN = {
         -- 1) alle Bench-Stufen, dann der Recycler
         { name = "Crafting Bench 2",       need = 1, bench = 2 },
@@ -60,6 +65,21 @@ return function(ctx)
         { name = "Biofuel Processor",      need = 1 },
         { name = "Oil Drill",              need = 1 },
     }
+    -- Reihenfolge, wenn das Scrap für alles reicht: Essen und Betten zuerst, dann der Rest in der Reihenfolge von PLAN
+    local FIRST_IF_ENOUGH_SCRAP = { "Old Bed", "Regular Bed", "Good Bed", "Giant Bed", "Crock Pot", "Farm Plot" }
+    local PLAN_ENOUGH_SCRAP = {}
+    do
+        local early = {}
+        for _, name in ipairs(FIRST_IF_ENOUGH_SCRAP) do early[name] = true end
+        for _, name in ipairs(FIRST_IF_ENOUGH_SCRAP) do
+            for _, item in ipairs(PLAN) do
+                if item.name == name then PLAN_ENOUGH_SCRAP[#PLAN_ENOUGH_SCRAP + 1] = item end
+            end
+        end
+        for _, item in ipairs(PLAN) do
+            if not early[item.name] then PLAN_ENOUGH_SCRAP[#PLAN_ENOUGH_SCRAP + 1] = item end
+        end
+    end
     local PRICES = {
         { recipe = "WoodPrice",     camp = "TotalWood",      label = "Wood" },
         { recipe = "ScrapPrice",    camp = "TotalScrap",     label = "Scrap" },
@@ -364,12 +384,35 @@ return function(ctx)
         return table.concat(lines, "\n")
     end
 
+    -- Scrap, das für alle noch offenen Teile zusammen gebraucht wird
+    local function scrapNeeded()
+        local sum = 0
+        for _, item in ipairs(PLAN) do
+            local count = (fails[item.name] or 0) < MAX_FAILS and toBuy(item) or 0
+            local recipe = count > 0 and getRecipe(item.name)
+            if recipe then sum += count * (tonumber(recipe:GetAttribute("ScrapPrice")) or 0) end
+        end
+        return sum
+    end
+
+    -- Reicht das Scrap im Lager für alles: Essen und Betten zuerst. Sonst der Recycler früh.
+    local planMode = "-"
+    local function currentPlan()
+        local need, have = scrapNeeded(), total("TotalScrap")
+        if have >= need then
+            planMode = string.format("Reihenfolge: Betten/Essen zuerst (Scrap %d/%d reicht)", have, need)
+            return PLAN_ENOUGH_SCRAP
+        end
+        planMode = string.format("Reihenfolge: Recycler zuerst (Scrap %d/%d reicht nicht)", have, need)
+        return PLAN
+    end
+
     -- Gems of the Forest, die Auto Recycler liegen lassen muss. Fehlen dem nächsten Teil Cultist Gems, ist
     -- Recyceln genau richtig, dann wird nichts reserviert.
     function U.BuildReserve()
         if not Toggles.AutoBuild.Value or halted then return 0 end
         local sum, first = 0, true
-        for _, item in ipairs(PLAN) do
+        for _, item in ipairs(currentPlan()) do
             local count = (fails[item.name] or 0) < MAX_FAILS and toBuy(item) or 0
             local recipe = count > 0 and getRecipe(item.name)
             if recipe then
@@ -583,7 +626,7 @@ return function(ctx)
         return text
     end
 
-    local function show(text) U.SetLabel(Status, text .. "\n" .. summary()) end
+    local function show(text) U.SetLabel(Status, text .. "\n" .. planMode .. "\n" .. summary()) end
 
     local function nearFire()
         local fire = U.GetCampfireCFrame()
@@ -597,20 +640,21 @@ return function(ctx)
         if not getTable() then show("Rezepte nicht gefunden") return end
         if not nearFire() then show("Pause: zu weit vom Lagerfeuer weg") return end
         -- 1) hinstellen, was schon im Inventar liegt  2) der Reihe nach kaufen, das erste offene Teil bestimmt,
-        -- worauf gespart wird
+        -- worauf gespart wird. Teile, die eine höhere Bench brauchen, werden übersprungen.
+        local plan = currentPlan()
+        local needsBench = nil
         for _, buying in ipairs({ false, true }) do
-            for _, item in ipairs(PLAN) do
+            for _, item in ipairs(plan) do
                 local spot = not item.bench and freeSpot(item) or nil
                 local blocked = (fails[item.name] or 0) >= MAX_FAILS
                     or not (item.bench or (spot and fireBigEnough(spot)))
                 local recipe = getRecipe(item.name)
                 local owned = #getBlueprints(item.name) > 0
-                if not blocked and not isDone(item) and (owned or (buying and recipe)) then
+                local tooLow = not owned and recipe and benchLevel() < (tonumber(recipe:GetAttribute("Tier")) or 1)
+                if tooLow and not blocked and not isDone(item) then
+                    needsBench = needsBench or item.name
+                elseif not blocked and not isDone(item) and (owned or (buying and recipe)) then
                     if not owned then
-                        if benchLevel() < (tonumber(recipe:GetAttribute("Tier")) or 1) then
-                            show(item.name .. " braucht eine höhere Crafting Bench")
-                            return
-                        end
                         local lack = missing(recipe)
                         if lack then
                             show("als Nächstes: " .. item.name .. " (" .. lack .. ")")
@@ -626,6 +670,7 @@ return function(ctx)
                 end
             end
         end
+        if needsBench then show(needsBench .. " braucht eine höhere Crafting Bench") return end
         for _, item in ipairs(PLAN) do
             if not isDone(item) then show("gerade nichts möglich") return end
         end
@@ -641,7 +686,7 @@ return function(ctx)
     Box:AddToggle("AutoBuild", {
         Text = "Auto Buy + Auto Place",
         Default = false,
-        Tooltip = "Kauft erst alle Bench-Stufen und den Recycler, dann den Rest. Blueprints im Inventar werden zuerst benutzt",
+        Tooltip = "Reicht das Scrap: erst Betten, Crock Pot und Farm Plots, dann der Rest. Sonst erst Bench-Stufen und Recycler. Blueprints im Inventar werden zuerst benutzt",
         Callback = function(v)
             if v then
                 table.clear(fails)
