@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Dupe Test v1 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Dupe Test v2 (Luau, Obsidian UI)
 -- Braucht das Core-Modul (v6) und einen Sack im Inventar. Der Live Recorder sollte an sein.
 -- Prüft mit EINEM Item, ob es sich wie bei Infinite Acorn verdoppeln lässt: der Server zählt das Item
 -- (Campground-Zähler steigt), das Item selbst bleibt aber erhalten (in der Welt oder im Sack).
@@ -10,6 +10,16 @@
 --   D  Drag halten                   Drag starten, Item in den Scrapper, KEIN Stop-Drag, danach einsacken
 --   E  aus dem Sack in den Scrapper  Item erst einsacken, dann über RequestBagDropItem direkt über dem Scrapper
 --                                    droppen und im selben Moment wieder einsacken
+--
+-- v2, nach der ersten Aufnahme (01.01.2027): Das Scrappen meldet der CLIENT. LoadClient schiebt das Item nach
+-- ReplicatedStorage/TempStorage und ruft RequestScrapItem:InvokeServer(Campground.CraftingBench, Item) auf, rund 0,2 s
+-- später steigt TotalGems. Darum setzen F bis I direkt an diesem Aufruf an:
+--   F  doppelt scrappen              zweimal RequestScrapItem mit demselben Item im selben Moment
+--   G  aus dem Sack scrappen         Item einsacken, dann RequestScrapItem mit dem Item, das im Sack steckt
+--   H  aus der Ferne scrappen        RequestScrapItem mit einem Item, das irgendwo in der Welt liegt (nicht bewegt)
+--   I  scrappen + einsacken          RequestScrapItem und im selben Moment RequestBagStoreItem
+-- Auswertung v2: 6 s warten, nur das Original-Item zählt (in Workspace.Items oder beim Spieler = noch da,
+-- TempStorage oder gelöscht = verbraucht). Das kurz sichtbare Modell am Scrapper ist kein Beweis mehr.
 -- Ergebnis pro Variante: Zähler vorher/nachher, Item noch da?, Sack-Inhalt vorher/nachher, Urteil.
 -- Alles landet zusätzlich im Live Recorder (Zeilen TEST) und in dumps/dupe-test.txt.
 
@@ -25,7 +35,7 @@ return function(ctx)
     end
 
     local RESULT_FILE = "99NightsHub/dumps/dupe-test.txt"
-    local WAIT_RESULT = 3 -- s nach der Aktion, bis ausgewertet wird
+    local WAIT_RESULT = 6 -- s nach der Aktion, bis ausgewertet wird (das Modell am Scrapper verschwindet nach ~3 s)
     local ITEMS = { "Cultist Gem", "Gem of the Forest", "Gem of the Forest Fragment", "Diamond", "Bolt", "Sheet Metal" }
     local running = false
     local Status
@@ -107,14 +117,16 @@ return function(ctx)
         return world, held
     end
 
-    local function pickItem(name)
+    local function pickItem(name, farthest)
         local items = U.Collect and select(1, U.Collect({ [name] = true }, true)) or {}
         local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
         local best, bestDist
         for _, item in ipairs(items) do
             local cf = U.CFrameOf(item)
             local d = (cf and root) and (cf.Position - root.Position).Magnitude or 0
-            if item.Parent and (not best or d < bestDist) then best, bestDist = item, d end
+            if item.Parent and (not best or (farthest and d > bestDist) or (not farthest and d < bestDist)) then
+                best, bestDist = item, d
+            end
         end
         return best
     end
@@ -215,14 +227,76 @@ return function(ctx)
         end
     end }
 
+    local function bench()
+        return U.Path(workspace, "Map", "Campground", "CraftingBench")
+    end
+
+    local function scrap(item)
+        local r, b = remote("RequestScrapItem"), bench()
+        if not (r and b) then return false, "RequestScrapItem oder CraftingBench fehlt" end
+        return U.Call(r, b, item)
+    end
+
+    local function findHeld(item)
+        for _, folder in ipairs(Player:GetChildren()) do
+            if folder.Name ~= "PlayerGui" and folder.Name ~= "PlayerScripts" then
+                if item:IsDescendantOf(folder) then return item end
+            end
+        end
+        return nil
+    end
+
+    variants.F = { "doppelt scrappen", function(item)
+        local a, b
+        task.spawn(function() a = table.pack(scrap(item)) end)
+        task.spawn(function() b = table.pack(scrap(item)) end)
+        local t0 = os.clock()
+        while not (a and b) and os.clock() - t0 < 5 do task.wait() end
+        record("  F: Antworten " .. tostring(a and a[2]) .. " / " .. tostring(b and b[2]))
+    end }
+
+    variants.G = { "aus dem Sack scrappen", function(item, sack)
+        store(sack, item)
+        local t0 = os.clock()
+        while not findHeld(item) and os.clock() - t0 < 2 do task.wait(0.05) end
+        if not findHeld(item) then
+            record("  G: Item kam nicht in den Sack, übersprungen")
+            return
+        end
+        local ok, reply = scrap(item)
+        record("  G: Antwort " .. tostring(ok) .. " / " .. tostring(reply))
+    end }
+
+    variants.H = { "aus der Ferne scrappen", function(item)
+        local distance = U.DistanceTo(item)
+        local ok, reply = scrap(item)
+        record(string.format("  H: %.0f studs entfernt, Antwort %s / %s", distance or -1, tostring(ok), tostring(reply)))
+    end }
+
+    variants.I = { "scrappen + einsacken", function(item, sack)
+        local r = remote("RequestBagStoreItem")
+        if r then task.spawn(U.Call, r, sack, item) end
+        local ok, reply = scrap(item)
+        record("  I: Antwort " .. tostring(ok) .. " / " .. tostring(reply))
+    end }
+
     local COUNTER = { ["Cultist Gem"] = "TotalGems", ["Gem of the Forest"] = "TotalGreenGems" }
+
+    -- Wo steckt das Original-Item? "Welt", "Spieler", "TempStorage", "weg" oder der Name des Parents
+    local function whereIs(item)
+        if item.Parent == nil then return "weg" end
+        local items = U.Items or workspace:FindFirstChild("Items")
+        if items and item.Parent == items then return "Welt" end
+        if findHeld(item) then return "Spieler" end
+        return item.Parent.Name
+    end
 
     local function runVariant(key, name)
         local variant = variants[key]
         local sack = getSack()
         if not sack then return "kein Sack im Inventar" end
         if sackCount(sack) >= (tonumber(sack:GetAttribute("Capacity")) or 0) then return "Sack ist voll" end
-        local item = pickItem(name)
+        local item = pickItem(name, key == "H")
         if not item then return "kein " .. name .. " geladen (in der Welt)" end
         if not U.GetScrapperCFrame() then return "Scrapper nicht gefunden" end
 
@@ -241,12 +315,19 @@ return function(ctx)
         local sackAfter = sackCount(sack)
         local diff = campDiff(campBefore, campAfter)
         local counted = #diff > 0
-        local itemAlive = item.Parent ~= nil
-        local kept = itemAlive or heldAfter > heldBefore or (worldAfter + heldAfter) >= (worldBefore + heldBefore)
+        local place = whereIs(item)
+        local itemAlive = place == "Welt" or place == "Spieler"
+        local kept = itemAlive
+        local gain = 0
+        for k, v in pairs(campAfter) do
+            if k == (COUNTER[name] or "TotalGems") then gain = v - (campBefore[k] or 0) end
+        end
 
         local verdict
-        if counted and kept then
-            verdict = "MÖGLICHER DUPE: gezählt UND Item noch vorhanden"
+        if gain >= 2 then
+            verdict = "DUPE: 1 Item, Zähler +" .. gain
+        elseif counted and kept then
+            verdict = "DUPE: gezählt UND Item noch da (" .. place .. ")"
         elseif counted then
             verdict = "kein Dupe: normal gezählt, Item verbraucht"
         elseif itemAlive then
@@ -256,7 +337,7 @@ return function(ctx)
         end
         record(string.format("  Zähler: %s | Item: %s (%s) | Welt %d->%d, beim Spieler %d->%d, Sack %d->%d",
             counted and table.concat(diff, ", ") or "unverändert",
-            itemAlive and "noch da" or "weg", itemAlive and (item.Parent and item.Parent.Name or "?") or "-",
+            itemAlive and "noch da" or "verbraucht", place,
             worldBefore, worldAfter, heldBefore, heldAfter, sackBefore, sackAfter))
         record("  => " .. verdict)
         return verdict
@@ -288,9 +369,10 @@ return function(ctx)
     local Box = (ctx.Tabs.Survival or ctx.Tabs.Main):AddRightGroupbox("Dupe Test")
     Box:AddDropdown("DupeItem", { Text = "Item", Values = ITEMS, Default = 1 })
     Box:AddLabel("Jede Variante kostet im schlechtesten Fall 1 Item. Sack muss Platz haben.", true)
-    for _, key in ipairs({ "A", "B", "C", "D", "E" }) do
+    for _, key in ipairs({ "F", "G", "H", "I", "A", "B", "C", "D", "E" }) do
         Box:AddButton({ Text = "Variante " .. key .. ": " .. variants[key][1], Func = function() run({ key }) end })
     end
-    Box:AddButton({ Text = "Alle Varianten nacheinander (5 Items)", Func = function() run({ "A", "B", "C", "D", "E" }) end })
+    Box:AddButton({ Text = "Neue Varianten F-I nacheinander (4 Items)", Func = function() run({ "F", "G", "H", "I" }) end })
+    Box:AddButton({ Text = "Alle Varianten nacheinander (9 Items)", Func = function() run({ "F", "G", "H", "I", "A", "B", "C", "D", "E" }) end })
     Status = Box:AddLabel("Dupe Test: -", true)
 end
