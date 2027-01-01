@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Core v6 (Luau)
+-- 99 Nights Hub | Modul: Core v7 (Luau)
 -- MUSS als ERSTES Modul geladen werden. Stellt gemeinsame Helfer in ctx.Util bereit.
 -- Optimiert: Workspace.Items wird einmal indexiert (ChildAdded/ChildRemoved) statt dauernd
 -- per GetChildren() durchsucht; Positionen werden gecacht; Loops schlafen statt zu pollen.
@@ -249,19 +249,27 @@ return function(ctx)
     end
     U.OpenInvokes = openCount
 
+    -- v7: U.OnCall(remote, args, result) bekommt jeden Aufruf samt Antwort (z.B. für den Live Recorder)
+    local function report(remote, args, result)
+        local hook = U.OnCall
+        if hook then pcall(hook, remote, args, result) end
+    end
+
     local function rawCall(remote, ...)
         U.RemoteStats.calls += 1
+        local result
         if remote:IsA("RemoteFunction") then
             local key = {}
             open[key] = os.clock()
-            local result = table.pack(pcall(remote.InvokeServer, remote, ...))
+            result = table.pack(pcall(remote.InvokeServer, remote, ...))
             open[key] = nil
-            return table.unpack(result, 1, result.n)
+        elseif remote:IsA("UnreliableRemoteEvent") or remote:IsA("RemoteEvent") then
+            result = table.pack(pcall(remote.FireServer, remote, ...))
+        else
+            result = table.pack(false, "kein Remote: " .. remote.ClassName)
         end
-        if remote:IsA("UnreliableRemoteEvent") or remote:IsA("RemoteEvent") then
-            return pcall(remote.FireServer, remote, ...)
-        end
-        return false, "kein Remote: " .. remote.ClassName
+        if U.OnCall then report(remote, table.pack(...), result) end
+        return table.unpack(result, 1, result.n)
     end
 
     function U.Call(remote, ...)

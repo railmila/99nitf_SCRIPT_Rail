@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Live Recorder v1 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Live Recorder v2 (Luau, Obsidian UI)
 -- Nimmt die ganze Zeit mit auf, was im Spiel passiert, und schreibt es nach
 --   workspace/99NightsHub/dumps/live/<Start>_<Nr>.txt   (neue Datei alle 10 Minuten)
 -- Ändert nichts am Spiel und sendet nichts ins Internet.
@@ -10,6 +10,8 @@
 --   WELT    Attribute von workspace (State, Tage ...), SecondsLeft wird ausgelassen
 --   INV+ / INV- / INV   Inventar: Items rein / raus / Attribut geändert (z.B. NumberItems im Sack)
 --   SPIELER+ / SPIELER-  Models unter dem Spieler (z.B. etwas steckt jetzt im Sack)
+--   SKRIPT  Aufrufe der Hub-Module über U.Call (Core v7) mit Antwort des Servers. Diese laufen nicht über
+--           __namecall und fehlten in v1 unter RAUS.
 --   MARKE   per Button gesetzt, damit man Stellen wiederfindet
 --   SUMME   jede Minute: wie oft jedes Remote lief (auch das, was gedrosselt wurde)
 --
@@ -405,6 +407,15 @@ return function(ctx)
     ------------------------------------------------------------------
     U.Record = function(kind, text) put(tostring(kind), tostring(text)) end
 
+    U.OnCall = function(remote, args, result)
+        local name = remote.Name
+        if not allow("SKRIPT " .. name, isImportant(name) or isImportant(showArgs(args))) then return end
+        local reply = {}
+        for i = 2, result.n do reply[#reply + 1] = show(result[i]) end
+        put("SKRIPT", string.format("%s %s -> %s %s", name, showArgs(args), result[1] and "ok" or "FEHLER",
+            #reply > 0 and table.concat(reply, " | ") or "(keine Antwort)"))
+    end
+
     ------------------------------------------------------------------
     -- Taktgeber: puffern, rotieren, zusammenfassen
     ------------------------------------------------------------------
@@ -440,6 +451,7 @@ return function(ctx)
         flush()
         if hook.sink then hook.sink = nil end
         if U.Record then U.Record = nil end
+        if U.OnCall then U.OnCall = nil end
     end)
 
     ------------------------------------------------------------------

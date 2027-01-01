@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Dupe Test v2 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Dupe Test v3 (Luau, Obsidian UI)
 -- Braucht das Core-Modul (v6) und einen Sack im Inventar. Der Live Recorder sollte an sein.
 -- Prüft mit EINEM Item, ob es sich wie bei Infinite Acorn verdoppeln lässt: der Server zählt das Item
 -- (Campground-Zähler steigt), das Item selbst bleibt aber erhalten (in der Welt oder im Sack).
@@ -18,6 +18,14 @@
 --   G  aus dem Sack scrappen         Item einsacken, dann RequestScrapItem mit dem Item, das im Sack steckt
 --   H  aus der Ferne scrappen        RequestScrapItem mit einem Item, das irgendwo in der Welt liegt (nicht bewegt)
 --   I  scrappen + einsacken          RequestScrapItem und im selben Moment RequestBagStoreItem
+--
+-- v3, nach der zweiten Aufnahme: Der Server nimmt RequestScrapItem nur an, wenn das Item nah genug an der
+-- CraftingBench liegt (30 studs: abgelehnt, ~12 studs: ok). Einsacken geht nur mit dem Sack in der Hand
+-- (das Spiel schickt vorher EquipItemHandle). Darum:
+--   J  Reichweite messen             Item neben die Werkbank legen, von weit nach nah je 1x scrappen, bis es zählt
+--   K  Doppel-Scrap nah              Item 4 studs neben die Werkbank legen, dann 3x RequestScrapItem gleichzeitig
+--   L  Sack in der Hand + scrappen   Sack ausrüsten, einsacken, dann das Item aus dem Sack heraus scrappen
+--   einsacken rüstet jetzt immer zuerst den Sack aus (gilt auch für A, B, E, G, I)
 -- Auswertung v2: 6 s warten, nur das Original-Item zählt (in Workspace.Items oder beim Spieler = noch da,
 -- TempStorage oder gelöscht = verbraucht). Das kurz sichtbare Modell am Scrapper ist kein Beweis mehr.
 -- Ergebnis pro Variante: Zähler vorher/nachher, Item noch da?, Sack-Inhalt vorher/nachher, Urteil.
@@ -131,14 +139,28 @@ return function(ctx)
         return best
     end
 
+    local equippedAt = 0
+    local function equipSack(sack)
+        if os.clock() - equippedAt < 5 then return end
+        local r = remote("EquipItemHandle")
+        if r then
+            U.Call(r, "FireAllClients", sack)
+            equippedAt = os.clock()
+            task.wait(0.3)
+        end
+    end
+
     local function store(sack, item)
         local r = remote("RequestBagStoreItem")
-        if r then return U.Call(r, sack, item) end
-        return false, "RequestBagStoreItem fehlt"
+        if not r then return false, "RequestBagStoreItem fehlt" end
+        equipSack(sack)
+        return U.Call(r, sack, item)
     end
     local function storeAsync(sack, item)
         local r = remote("RequestBagStoreItem")
-        if r then task.spawn(U.Call, r, sack, item) end
+        if not r then return end
+        equipSack(sack)
+        task.spawn(U.Call, r, sack, item)
     end
 
     local function scrapperTarget()
@@ -280,6 +302,73 @@ return function(ctx)
         record("  I: Antwort " .. tostring(ok) .. " / " .. tostring(reply))
     end }
 
+    -- Punkt neben der Werkbank, auf der Seite zum Spieler hin (nicht in den Scrapper hinein)
+    local function besideBench(distance)
+        local b = U.CFrameOf(bench())
+        if not b then return nil end
+        local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+        local dir = root and (root.Position - b.Position) * Vector3.new(1, 0, 1) or Vector3.new(1, 0, 0)
+        if dir.Magnitude < 0.1 then dir = Vector3.new(1, 0, 0) end
+        return CFrame.new(b.Position + dir.Unit * distance + Vector3.new(0, 1, 0))
+    end
+
+    local function counterValue(name)
+        local c = camp()
+        return c and tonumber(c:GetAttribute(name)) or 0
+    end
+
+    variants.J = { "Reichweite messen", function(item, _, counterName)
+        for _, d in ipairs({ 30, 24, 20, 16, 12, 8, 4 }) do
+            if not item.Parent then break end
+            local spot = besideBench(d)
+            if not spot then record("  J: Werkbank nicht gefunden") return end
+            U.TeleportItem(item, spot)
+            task.wait(0.5)
+            local before = counterValue(counterName)
+            local ok, reply = scrap(item)
+            task.wait(1)
+            local counted = counterValue(counterName) > before
+            record(string.format("  J: %d studs -> Antwort %s / %s, %s", d, tostring(ok), tostring(reply),
+                counted and "GEZÄHLT" or "nicht gezählt"))
+            if counted then
+                record("  J: Reichweite liegt zwischen " .. d .. " und der vorherigen Stufe")
+                break
+            end
+        end
+    end }
+
+    variants.K = { "Doppel-Scrap nah", function(item)
+        local spot = besideBench(4)
+        if not spot then record("  K: Werkbank nicht gefunden") return end
+        U.TeleportItem(item, spot)
+        task.wait(0.5)
+        local replies, done = {}, 0
+        for i = 1, 3 do
+            task.spawn(function()
+                local ok, reply = scrap(item)
+                replies[i] = tostring(ok) .. "/" .. tostring(reply)
+                done += 1
+            end)
+        end
+        local t0 = os.clock()
+        while done < 3 and os.clock() - t0 < 5 do task.wait() end
+        record("  K: Antworten " .. table.concat(replies, " , "))
+    end }
+
+    variants.L = { "Sack in der Hand + scrappen", function(item, sack)
+        local spot = besideBench(4)
+        if spot then U.TeleportItem(item, spot) task.wait(0.3) end
+        store(sack, item)
+        local t0 = os.clock()
+        while not findHeld(item) and os.clock() - t0 < 3 do task.wait(0.05) end
+        if not findHeld(item) then
+            record("  L: Item kam auch mit Sack in der Hand nicht in den Sack")
+            return
+        end
+        local ok, reply = scrap(item)
+        record("  L: aus dem Sack gescrappt, Antwort " .. tostring(ok) .. " / " .. tostring(reply))
+    end }
+
     local COUNTER = { ["Cultist Gem"] = "TotalGems", ["Gem of the Forest"] = "TotalGreenGems" }
 
     -- Wo steckt das Original-Item? "Welt", "Spieler", "TempStorage", "weg" oder der Name des Parents
@@ -369,10 +458,9 @@ return function(ctx)
     local Box = (ctx.Tabs.Survival or ctx.Tabs.Main):AddRightGroupbox("Dupe Test")
     Box:AddDropdown("DupeItem", { Text = "Item", Values = ITEMS, Default = 1 })
     Box:AddLabel("Jede Variante kostet im schlechtesten Fall 1 Item. Sack muss Platz haben.", true)
-    for _, key in ipairs({ "F", "G", "H", "I", "A", "B", "C", "D", "E" }) do
+    Box:AddButton({ Text = "Neue Varianten J, K, L nacheinander (3 Items)", Func = function() run({ "J", "K", "L" }) end })
+    for _, key in ipairs({ "J", "K", "L", "F", "G", "H", "I", "A", "B", "C", "D", "E" }) do
         Box:AddButton({ Text = "Variante " .. key .. ": " .. variants[key][1], Func = function() run({ key }) end })
     end
-    Box:AddButton({ Text = "Neue Varianten F-I nacheinander (4 Items)", Func = function() run({ "F", "G", "H", "I" }) end })
-    Box:AddButton({ Text = "Alle Varianten nacheinander (9 Items)", Func = function() run({ "F", "G", "H", "I", "A", "B", "C", "D", "E" }) end })
     Status = Box:AddLabel("Dupe Test: -", true)
 end
