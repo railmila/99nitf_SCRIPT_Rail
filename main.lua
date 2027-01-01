@@ -1,4 +1,4 @@
--- 99 Nights Hub | Main v24
+-- 99 Nights Hub | Main v25
 -- Luau / Obsidian UI
 --
 -- Module-Quelle:
@@ -38,8 +38,10 @@
 --      Der Loader übergibt den neuesten Commit (getgenv().__99N_Ref); alle Module werden dann
 --      genau von diesem Stand geladen, ohne GitHub-Cache. Ohne Loader gilt wie bisher der Branch.
 --      Module werden bis zu 3x versucht, eine 404-Seite gilt als Fehler.
+--   live recorder         (NEU in v25: nimmt dauerhaft nach dumps/live/ auf)
+--   dupe test             (NEU in v25: prüft, ob sich ein Item verdoppeln lässt)
 --
--- Alle 27 Module werden über ihre exakten Dateinamen (+ ".lua") aus dem Repo geladen.
+-- Alle 29 Module werden über ihre exakten Dateinamen (+ ".lua") aus dem Repo geladen.
 --
 -- Beim Start wählst du die Version:
 --   Normal   = alle Module (auch alle Long-Run-Module)
@@ -170,6 +172,13 @@ local allModules = {
     },
 
     {
+        Name = "Live Recorder",
+        File = "live recorder",
+        Tab = "Performance",
+        LongRun = true,
+    },
+
+    {
         Name = "Zones",
         File = "zones",
         Tab = "Performance",
@@ -244,6 +253,12 @@ local allModules = {
     {
         Name = "Bring Item",
         File = "bring item",
+        Tab = "Survival",
+        LongRun = true,
+    },
+    {
+        Name = "Dupe Test",
+        File = "dupe test",
         Tab = "Survival",
         LongRun = true,
     },
@@ -363,7 +378,7 @@ local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
 
 local Window = Library:CreateWindow({
     Title = "99 Nights Hub",
-    Footer = "99 Nights Hub | v24 | " .. versionName,
+    Footer = "99 Nights Hub | v25 | " .. versionName,
     NotifySide = "Right",
     ShowCustomCursor = true,
 })
