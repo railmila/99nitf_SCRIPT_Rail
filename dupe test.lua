@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Dupe Test v3 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Dupe Test v4 (Luau, Obsidian UI)
 -- Braucht das Core-Modul (v6) und einen Sack im Inventar. Der Live Recorder sollte an sein.
 -- Prüft mit EINEM Item, ob es sich wie bei Infinite Acorn verdoppeln lässt: der Server zählt das Item
 -- (Campground-Zähler steigt), das Item selbst bleibt aber erhalten (in der Welt oder im Sack).
@@ -26,6 +26,12 @@
 --   K  Doppel-Scrap nah              Item 4 studs neben die Werkbank legen, dann 3x RequestScrapItem gleichzeitig
 --   L  Sack in der Hand + scrappen   Sack ausrüsten, einsacken, dann das Item aus dem Sack heraus scrappen
 --   einsacken rüstet jetzt immer zuerst den Sack aus (gilt auch für A, B, E, G, I)
+--
+-- v4, nach der dritten Aufnahme: RequestScrapItem wird auch 30 studs neben der Werkbank angenommen, wenn das Item
+-- vorher gezogen wurde. Bei K lag das Item 4 studs daneben, also im Trichter: das Spiel hat es selbst sofort
+-- gescrappt, unsere 3 Aufrufe kamen 0,6 s zu spät. Darum:
+--   M  echter Doppel-Scrap           Item 20 studs neben die Werkbank ziehen (außerhalb vom Trichter), dann
+--                                    5x RequestScrapItem im selben Frame, direkt ohne Drossel
 -- Auswertung v2: 6 s warten, nur das Original-Item zählt (in Workspace.Items oder beim Spieler = noch da,
 -- TempStorage oder gelöscht = verbraucht). Das kurz sichtbare Modell am Scrapper ist kein Beweis mehr.
 -- Ergebnis pro Variante: Zähler vorher/nachher, Item noch da?, Sack-Inhalt vorher/nachher, Urteil.
@@ -380,6 +386,30 @@ return function(ctx)
         return item.Parent.Name
     end
 
+    variants.M = { "echter Doppel-Scrap", function(item)
+        local spot = besideBench(20)
+        local r, b = remote("RequestScrapItem"), bench()
+        if not (spot and r and b) then record("  M: Werkbank oder RequestScrapItem fehlt") return end
+        U.TeleportItem(item, spot)
+        task.wait(0.5)
+        if not item.Parent or item.Parent ~= (U.Items or workspace:FindFirstChild("Items")) then
+            record("  M: Item ist vor dem Test schon weg (" .. whereIs(item) .. ")")
+            return
+        end
+        local replies, done = {}, 0
+        for i = 1, 5 do
+            task.spawn(function()
+                local ok, reply = pcall(r.InvokeServer, r, b, item)
+                replies[i] = tostring(ok) .. "/" .. (type(reply) == "table" and tostring(reply.Success) or tostring(reply))
+                done += 1
+            end)
+        end
+        local t0 = os.clock()
+        while done < 5 and os.clock() - t0 < 8 do task.wait() end
+        record("  M: Antworten (Success) " .. table.concat(replies, " , "))
+    end }
+
+
     local function runVariant(key, name)
         local variant = variants[key]
         local sack = getSack()
@@ -458,8 +488,8 @@ return function(ctx)
     local Box = (ctx.Tabs.Survival or ctx.Tabs.Main):AddRightGroupbox("Dupe Test")
     Box:AddDropdown("DupeItem", { Text = "Item", Values = ITEMS, Default = 1 })
     Box:AddLabel("Jede Variante kostet im schlechtesten Fall 1 Item. Sack muss Platz haben.", true)
-    Box:AddButton({ Text = "Neue Varianten J, K, L nacheinander (3 Items)", Func = function() run({ "J", "K", "L" }) end })
-    for _, key in ipairs({ "J", "K", "L", "F", "G", "H", "I", "A", "B", "C", "D", "E" }) do
+    Box:AddButton({ Text = "Variante M 3x nacheinander (3 Items)", Func = function() run({ "M", "M", "M" }) end })
+    for _, key in ipairs({ "M", "J", "K", "L", "F", "G", "H", "I", "A", "B", "C", "D", "E" }) do
         Box:AddButton({ Text = "Variante " .. key .. ": " .. variants[key][1], Func = function() run({ key }) end })
     end
     Status = Box:AddLabel("Dupe Test: -", true)
