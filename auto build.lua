@@ -442,9 +442,14 @@ return function(ctx)
         local args = table.pack(...)
         local done, reply = false, "keine Antwort"
         task.spawn(function()
-            local ok, result = pcall(function()
-                return remote:InvokeServer(table.unpack(args, 1, args.n))
-            end)
+            local ok, result
+            if U.Call then
+                ok, result = U.Call(remote, table.unpack(args, 1, args.n))
+            else
+                ok, result = pcall(function()
+                    return remote:InvokeServer(table.unpack(args, 1, args.n))
+                end)
+            end
             if ok and type(result) == "table" then
                 reply = result.Success and "ok" or tostring(result.Error)
             else

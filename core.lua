@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Core v4 (Luau)
+-- 99 Nights Hub | Modul: Core v6 (Luau)
 -- MUSS als ERSTES Modul geladen werden. Stellt gemeinsame Helfer in ctx.Util bereit.
 -- Optimiert: Workspace.Items wird einmal indexiert (ChildAdded/ChildRemoved) statt dauernd
 -- per GetChildren() durchsucht; Positionen werden gecacht; Loops schlafen statt zu pollen.
@@ -181,21 +181,138 @@ return function(ctx)
     end
 
     ------------------------------------------------------------------
-    -- Item-Teleport
+    -- Server-Schutz (v6): ALLE Remote-Aufrufe der Module laufen hierüber.
+    -- Ein Token-Bucket pro Topf begrenzt die Aufrufe pro Sekunde, InvokeServer hat zusätzlich
+    -- eine Obergrenze für gleichzeitig offene Aufrufe. So kann kein Modul (oder alle zusammen)
+    -- den Server mit Aufrufen oder Item-Physik zuschütten.
+    --   U.Call(remote, ...)        wartet auf ein Token, gibt pcall-Ergebnisse zurück (ok, ...)
+    --   U.CallAsync(remote, ...)   nicht blockierend: kein Token / zu viele offen -> false (verworfen)
+    --   U.Take(pot) / U.TryTake    Token aus einem Topf ("remote", "item", "aura")
+    -- Die Raten stellt das Long-Run-Modul ein (Slider), Standardwerte hier.
+    ------------------------------------------------------------------
+    U.Rates = U.Rates or { remote = 50, item = 10, aura = 15 }
+    U.MaxInFlight = U.MaxInFlight or 6
+    U.InvokeTimeout = 15 -- s, danach zählt ein InvokeServer nicht mehr als offen
+    U.RemoteStats = U.RemoteStats or { calls = 0, dropped = 0, waited = 0, items = 0, timeouts = 0 }
+
+    local buckets = {}
+    local function bucket(pot)
+        local b = buckets[pot]
+        if not b then
+            b = { tokens = U.Rates[pot] or 20, last = os.clock() }
+            buckets[pot] = b
+        end
+        local rate = math.max(U.Rates[pot] or 20, 1)
+        local now = os.clock()
+        b.tokens = math.min(rate, b.tokens + (now - b.last) * rate) -- höchstens 1 s Vorrat
+        b.last = now
+        return b, rate
+    end
+
+    function U.TryTake(pot)
+        local b = bucket(pot or "remote")
+        if b.tokens >= 1 then
+            b.tokens -= 1
+            return true
+        end
+        return false
+    end
+
+    function U.Take(pot)
+        pot = pot or "remote"
+        local waited = false
+        while true do
+            local b, rate = bucket(pot)
+            if b.tokens >= 1 then
+                b.tokens -= 1
+                if waited then U.RemoteStats.waited += 1 end
+                return
+            end
+            waited = true
+            task.wait((1 - b.tokens) / rate)
+        end
+    end
+
+    -- offene InvokeServer-Aufrufe (Startzeiten); hängende zählen nach U.InvokeTimeout nicht mehr
+    local open = {}
+    local function openCount()
+        local n, now = 0, os.clock()
+        for key, t in pairs(open) do
+            if now - t > U.InvokeTimeout then
+                open[key] = nil
+                U.RemoteStats.timeouts += 1
+            else
+                n += 1
+            end
+        end
+        return n
+    end
+    U.OpenInvokes = openCount
+
+    local function rawCall(remote, ...)
+        U.RemoteStats.calls += 1
+        if remote:IsA("RemoteFunction") then
+            local key = {}
+            open[key] = os.clock()
+            local result = table.pack(pcall(remote.InvokeServer, remote, ...))
+            open[key] = nil
+            return table.unpack(result, 1, result.n)
+        end
+        if remote:IsA("UnreliableRemoteEvent") or remote:IsA("RemoteEvent") then
+            return pcall(remote.FireServer, remote, ...)
+        end
+        return false, "kein Remote: " .. remote.ClassName
+    end
+
+    function U.Call(remote, ...)
+        if typeof(remote) ~= "Instance" then return false, "Remote fehlt" end
+        U.Take("remote")
+        if remote:IsA("RemoteFunction") then
+            local t0 = os.clock()
+            while openCount() >= U.MaxInFlight do
+                if os.clock() - t0 > U.InvokeTimeout then break end
+                task.wait(0.05)
+            end
+        end
+        return rawCall(remote, ...)
+    end
+
+    -- pot (optional): zusätzlicher Topf, z.B. "aura". Gibt true zurück, wenn gesendet wird.
+    function U.CallAsync(remote, pot, ...)
+        if typeof(remote) ~= "Instance" then return false end
+        if remote:IsA("RemoteFunction") and openCount() >= U.MaxInFlight then
+            U.RemoteStats.dropped += 1
+            return false
+        end
+        if (pot and not U.TryTake(pot)) or not U.TryTake("remote") then
+            U.RemoteStats.dropped += 1
+            return false
+        end
+        task.spawn(rawCall, remote, ...)
+        return true
+    end
+
+    ------------------------------------------------------------------
+    -- Item-Teleport (gedrosselt über den Topf "item": alle Module zusammen höchstens
+    -- U.Rates.item Items pro Sekunde, damit sich keine Physik-Berge auf dem Server stapeln)
     ------------------------------------------------------------------
     function U.TeleportItem(item, targetCFrame)
         if not item or not item.Parent or not targetCFrame then return end
+        U.Take("item")
+        if not item.Parent then return end
+        U.RemoteStats.items += 1
         pcall(function()
             if U.Start then
-                U.Start:FireServer(item)
+                U.Call(U.Start, item)
                 task.wait(0.03)
             end
+            if not item.Parent then return end
             if item:IsA("Model") then
                 item:PivotTo(targetCFrame)
             elseif item:IsA("BasePart") then
                 item.CFrame = targetCFrame
             end
-            if U.Stop then U.Stop:FireServer(item) end
+            if U.Stop then U.Call(U.Stop, item) end
         end)
     end
 
@@ -238,6 +355,7 @@ return function(ctx)
         local solid = {}
         humanoid.Sit = false
         U.Flying = true
+        U.CurrentFlight = flight
         local connections = {
             RunService.Stepped:Connect(function()
                 for _, part in ipairs(root.Parent and root.Parent:GetDescendants() or {}) do
@@ -262,17 +380,27 @@ return function(ctx)
         }
         function flight.alive() return root.Parent ~= nil and humanoid.Health > 0 end
         -- check (optional) beendet den Flug vorzeitig. Rückgabe: Ergebnis von check oder true, nil = gestorben
+        -- Ein Flugabschnitt dauert höchstens U.FlightLegTimeout Sekunden (Ziel unerreichbar -> nil wie gestorben)
         function flight.to(goal, check)
             flight.goal = goal
+            local t0 = os.clock()
             while flight.alive() do
                 local value = check and check()
                 if value then return value end
                 if (root.Position - goal.Position).Magnitude < 1 then return true end
+                if os.clock() - t0 > (U.FlightLegTimeout or 120) then
+                    U.Log("Flight", "Ziel nicht erreicht, Abschnitt abgebrochen")
+                    return nil
+                end
                 task.wait()
             end
             return nil
         end
+        local stopped = false
         function flight.stop()
+            if stopped then return end
+            stopped = true
+            if U.CurrentFlight == flight then U.CurrentFlight = nil end
             U.Flying = false
             for _, connection in ipairs(connections) do connection:Disconnect() end
             for part in pairs(solid) do
@@ -285,10 +413,52 @@ return function(ctx)
     ------------------------------------------------------------------
     -- Loop-Runner: fn sofort beim Einschalten, danach alle getInterval() Sekunden,
     -- solange der Toggle `id` an ist. Fehler stoppen die Schleife nicht.
+    -- Watchdog (v5): fn läuft in einem eigenen Thread. Hängt ein Durchlauf länger als
+    -- U.LoopTimeout Sekunden (z.B. WaitForChild ohne Timeout, Flug kommt nie an), wird er
+    -- abgebrochen, ein laufender Flug beendet und die Schleife läuft weiter.
+    -- U.LoopStats[id] = { runs, errors, hangs, lastError } für das Long-Run-Log.
     ------------------------------------------------------------------
+    U.LoopTimeout = U.LoopTimeout or 600
+    U.LoopStats = U.LoopStats or {}
+
     function U.Loop(id, getInterval, fn)
         local gen = 0
         local busy = false
+        local busySince = 0
+        local runner = nil
+        local stats = U.LoopStats[id] or { runs = 0, errors = 0, hangs = 0 }
+        U.LoopStats[id] = stats
+
+        local function runOnce()
+            busy = true
+            busySince = os.clock()
+            stats.runs += 1
+            local thread
+            thread = task.spawn(function()
+                local ok, err = pcall(fn)
+                if runner ~= thread then return end -- wurde vom Watchdog schon abgebrochen
+                if not ok then
+                    stats.errors += 1
+                    stats.lastError = tostring(err)
+                    U.Log(id, "Fehler:", err)
+                end
+                runner = nil
+                busy = false
+            end)
+            if busy then runner = thread end -- fn ist noch nicht fertig (hat geyieldet)
+        end
+
+        local function killHung()
+            local thread = runner
+            runner = nil
+            busy = false
+            stats.hangs += 1
+            stats.lastError = "hing länger als " .. U.LoopTimeout .. " s, abgebrochen"
+            if thread then pcall(task.cancel, thread) end
+            if U.CurrentFlight then pcall(U.CurrentFlight.stop) end
+            U.Log(id, "Watchdog:", stats.lastError)
+        end
+
         return function()
             gen += 1
             local my = gen
@@ -299,10 +469,15 @@ return function(ctx)
                 end
                 while alive() do
                     if not busy then
-                        busy = true
-                        local ok, err = pcall(fn)
-                        busy = false
-                        if not ok then U.Log(id, "Fehler:", err) end
+                        runOnce()
+                    end
+                    -- wie bisher: das Intervall beginnt erst, wenn der Durchlauf fertig ist
+                    while busy and alive() do
+                        if os.clock() - busySince > U.LoopTimeout then
+                            killHung()
+                            break
+                        end
+                        task.wait(0.1)
                     end
                     local interval = math.max(getInterval(), 0.03)
                     if interval <= 1 then

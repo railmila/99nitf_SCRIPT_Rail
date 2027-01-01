@@ -300,7 +300,8 @@ return function(ctx)
             error("Remote nicht gefunden: " .. name, 0)
         end
 
-        local ok, err = pcall(remote.FireServer, remote, ...)
+        local ok, err
+        if U and U.Call then ok, err = U.Call(remote, ...) else ok, err = pcall(remote.FireServer, remote, ...) end
 
         if not ok then
             error("Remote fehlgeschlagen (" .. name .. "): " .. tostring(err), 0)
@@ -1591,7 +1592,7 @@ return function(ctx)
 
             local function startDrag(diamond)
                 if StartDrag then
-                    pcall(StartDrag.FireServer, StartDrag, diamond)
+                    if U and U.Call then U.Call(StartDrag, diamond) else pcall(StartDrag.FireServer, StartDrag, diamond) end
                 else
                     pcall(fire, "RequestStartDraggingItem", diamond)
                 end
@@ -1599,7 +1600,7 @@ return function(ctx)
 
             local function stopDrag(diamond)
                 if StopDrag then
-                    pcall(StopDrag.FireServer, StopDrag, diamond)
+                    if U and U.Call then U.Call(StopDrag, diamond) else pcall(StopDrag.FireServer, StopDrag, diamond) end
                 else
                     pcall(fire, "StopDraggingItem", diamond)
                 end

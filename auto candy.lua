@@ -61,6 +61,7 @@ return function(ctx)
         if not remote then return end
         local args = table.pack(...)
         task.spawn(function()
+            if U.Call then U.Call(remote, table.unpack(args, 1, args.n)) return end
             pcall(function()
                 if remote:IsA("RemoteFunction") then
                     remote:InvokeServer(table.unpack(args, 1, args.n))
@@ -244,7 +245,11 @@ return function(ctx)
         if wear then
             task.spawn(function()
                 local ok, res = pcall(function()
-                    if wear:IsA("RemoteFunction") then
+                    if U.Call then
+                        local okCall, reply = U.Call(wear, pieces)
+                        if not okCall then error(reply, 0) end
+                        return reply
+                    elseif wear:IsA("RemoteFunction") then
                         return wear:InvokeServer(pieces)
                     else
                         wear:FireServer(pieces)

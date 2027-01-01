@@ -119,15 +119,18 @@ return function(ctx)
             end
         end
         return (pcall(function()
+            if U.Take then U.Take("item") end
             if U.Start then
-                U.Start:FireServer(item)
+                if U.Call then U.Call(U.Start, item) else U.Start:FireServer(item) end
                 task.wait(0.15)
             end
             setPos()
             task.wait(0.08)
             setPos()
             task.wait(0.08)
-            if U.Stop then U.Stop:FireServer(item) end
+            if U.Stop then
+                if U.Call then U.Call(U.Stop, item) else U.Stop:FireServer(item) end
+            end
         end))
     end
 
@@ -178,6 +181,7 @@ return function(ctx)
     end
 
     local function CallRemote(remote, ...)
+        if U and U.Call then return U.Call(remote, ...) end
         if remote:IsA("RemoteFunction") then
             return pcall(remote.InvokeServer, remote, ...)
         end
@@ -397,7 +401,7 @@ return function(ctx)
                     from = c.pos
                     task.wait(0.15)
                 end
-                if pcall(remote.FireServer, remote, c.inst) then
+                if (U.Call and U.Call(remote, c.inst)) or (not U.Call and pcall(remote.FireServer, remote, c.inst)) then
                     openedChests[c.inst] = true
                     opened += 1
                 end

@@ -116,7 +116,7 @@ return function(ctx)
         local cf = root.CFrame * CFrame.new(0, 0, -3)
         item:PivotTo(cf)
         item.Parent = U.Items
-        remote:FireServer(item, cf)
+        if U.Call then U.Call(remote, item, cf) else remote:FireServer(item, cf) end
 
         local t0 = os.clock()
         repeat

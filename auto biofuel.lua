@@ -39,6 +39,7 @@ return function(ctx)
     end
 
     local function callRemote(r, ...)
+        if U and U.Call then return U.Call(r, ...) end
         if r:IsA("RemoteFunction") then
             return pcall(r.InvokeServer, r, ...)
         end

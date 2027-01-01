@@ -36,6 +36,7 @@ return function(ctx)
         local remote = ReplicatedStorage:FindFirstChild(remoteName, true)
         if not remote then return false end
         task.spawn(function()
+            if U.Call then U.Call(remote, target) return end
             pcall(function()
                 if remote:IsA("RemoteFunction") then
                     remote:InvokeServer(target)

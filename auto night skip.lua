@@ -87,7 +87,12 @@ return function(ctx)
         local day = dayKey()
         local reacted = false
         local ok, err = pcall(function()
-            remote:FireServer(machine)
+            if U.Call then
+                local okCall, callErr = U.Call(remote, machine)
+                if not okCall then error(callErr, 0) end
+            else
+                remote:FireServer(machine)
+            end
             local t0 = os.clock()
             while os.clock() - t0 < REACTION_TIME do
                 task.wait(0.05)

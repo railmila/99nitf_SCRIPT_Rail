@@ -23,13 +23,15 @@ return function(ctx)
         if not Meal or not Meal.Parent then return end
 
         if RequestStartDragging then
-            pcall(function() RequestStartDragging:FireServer(Meal) end)
+            if U.Call then U.Call(RequestStartDragging, Meal) else pcall(function() RequestStartDragging:FireServer(Meal) end) end
             task.wait(0.03)
         end
 
         if RequestHotbar then
             pcall(function()
-                if RequestHotbar:IsA("RemoteFunction") then
+                if U.Call then
+                    U.Call(RequestHotbar, Meal)
+                elseif RequestHotbar:IsA("RemoteFunction") then
                     RequestHotbar:InvokeServer(Meal)
                 elseif RequestHotbar:IsA("RemoteEvent") then
                     RequestHotbar:FireServer(Meal)
@@ -39,7 +41,7 @@ return function(ctx)
         end
 
         if StopDragging then
-            pcall(function() StopDragging:FireServer() end) -- laut Referenz ohne Argument
+            if U.Call then U.Call(StopDragging) else pcall(function() StopDragging:FireServer() end) end -- laut Referenz ohne Argument
         end
     end
 

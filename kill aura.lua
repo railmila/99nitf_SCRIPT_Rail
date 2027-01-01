@@ -1,4 +1,4 @@
--- 99 Nights Hub | Modul: Kill Aura v2 (Luau, Obsidian UI)
+-- 99 Nights Hub | Modul: Kill Aura v3 (Luau, Obsidian UI)
 -- Aus dem "Standalone Kill Aura - Advanced Version" deines Scripts (OnlyKillAura.txt):
 --  * merkt sich das Item, das das Spiel selbst an EquipItemHandle / UnequipItemHandle schickt (__namecall-Hook),
 --  * holt pro Angriff eine frische Hit-ID aus PlayerScripts.Client.EnemyHandler (GetHitRegId),
@@ -9,6 +9,12 @@
 --  * Humanoid / Zielteil / Spieler-Check pro Mob gecacht,
 --  * Distanz-Check ohne sqrt (quadrierter Abstand), keine Closure pro Angriff,
 --  * Mob-Liste fürs Menü nur bei Änderungen (alle 3 s), Statuslabel 2x pro Sekunde und nur bei Änderung.
+-- Server-Schutz in v3:
+--  * v2 schickte bis zu 33 InvokeServer pro Sekunde PRO MOB, jeder in einem eigenen Thread ohne Obergrenze.
+--    Bei 20 Mobs = über 600 Aufrufe/s, bei Server-Lag stauten sich die Threads endlos.
+--  * Jetzt: jedes Ziel höchstens alle "Pause pro Ziel" Sekunden, nächste Ziele zuerst,
+--    alle Treffer zusammen höchstens U.Rates.aura pro Sekunde, nie mehr als U.MaxInFlight offene Aufrufe.
+--    Was nicht passt, wird verworfen statt gestaut.
 
 return function(ctx)
     local Library, Options, Toggles = ctx.Library, ctx.Options, ctx.Toggles
@@ -181,6 +187,11 @@ return function(ctx)
         pcall(remote.InvokeServer, remote, target, item, hitRegId, cframe)
     end
 
+    local lastHit = setmetatable({}, { __mode = "k" }) -- model -> os.clock() des letzten Treffers
+    local inFlight = 0 -- nur für den Fallback ohne Core v6
+    local candidates = {}
+    local function byDistance(a, b) return a.dist < b.dist end
+
     ------------------------------------------------------------------
     -- Angriff
     ------------------------------------------------------------------
@@ -198,18 +209,48 @@ return function(ctx)
         local radiusSq = radius * radius
         local selectedOnly = Options.AuraMode.Value == "Selected"
 
+        local now = os.clock()
+        local cooldown = Options.AuraTargetCooldown and Options.AuraTargetCooldown.Value or 0.3
+        local n = 0
         for model in pairs(targetSet) do
             local c = resolve(model)
-            if c and c.hum and c.part and c.hum.Health > 0 and (not selectedOnly or selectedMobs[c.name]) then
+            if c and c.hum and c.part and c.hum.Health > 0 and (not selectedOnly or selectedMobs[c.name])
+                and now - (lastHit[model] or 0) >= cooldown then
                 local pos = c.part.Position
                 local d = pos - rootPos
-                if d:Dot(d) <= radiusSq then
-                    local hitRegId = GetDynamicHitRegId()
-                    if hitRegId then
-                        task.spawn(invoke, remote, model, item, hitRegId, CFrame.new(pos))
+                local distSq = d:Dot(d)
+                if distSq <= radiusSq then
+                    n += 1
+                    local entry = candidates[n]
+                    if not entry then
+                        entry = {}
+                        candidates[n] = entry
                     end
+                    entry.model, entry.pos, entry.dist = model, pos, distSq
                 end
             end
+        end
+        for i = n + 1, #candidates do candidates[i] = nil end
+        if n == 0 then return end
+        if n > 1 then table.sort(candidates, byDistance) end
+
+        for i = 1, n do
+            local entry = candidates[i]
+            local hitRegId = GetDynamicHitRegId()
+            if not hitRegId then break end
+            local sent
+            if U.CallAsync then
+                sent = U.CallAsync(remote, "aura", entry.model, item, hitRegId, CFrame.new(entry.pos))
+            elseif inFlight < 6 then
+                inFlight += 1
+                task.spawn(function(...)
+                    invoke(...)
+                    inFlight -= 1
+                end, remote, entry.model, item, hitRegId, CFrame.new(entry.pos))
+                sent = true
+            end
+            if not sent then break end -- Budget für diesen Durchlauf aufgebraucht
+            lastHit[entry.model] = now
         end
     end
 
@@ -241,7 +282,11 @@ return function(ctx)
         Callback = function(v) if v then start() end end,
     })
     Box:AddSlider("AuraInterval", {
-        Text = "Attack Interval", Default = 0.03, Min = 0.01, Max = 0.10, Rounding = 2, Suffix = "s",
+        Text = "Attack Interval", Default = 0.1, Min = 0.05, Max = 0.5, Rounding = 2, Suffix = "s",
+    })
+    Box:AddSlider("AuraTargetCooldown", {
+        Text = "Pause pro Ziel", Default = 0.3, Min = 0.1, Max = 2, Rounding = 2, Suffix = "s",
+        Tooltip = "So oft wird ein einzelner Mob höchstens getroffen. Kleiner = mehr Last auf dem Server",
     })
     Box:AddSlider("AuraRadius", {
         Text = "Radius", Default = 200, Min = 10, Max = 500, Rounding = 0, Suffix = " studs",

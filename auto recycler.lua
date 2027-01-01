@@ -64,7 +64,7 @@ return function(ctx)
 
         local distance = U.DistanceTo(target) or math.huge
         local before = total(MATERIAL)
-        remote:FireServer(target, MATERIAL)
+        if U.Call then U.Call(remote, target, MATERIAL) else remote:FireServer(target, MATERIAL) end
         local t0 = os.clock()
         while os.clock() - t0 < VERIFY_TIME do
             task.wait(0.1)

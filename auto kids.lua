@@ -165,7 +165,9 @@ return function(ctx)
         local args, done = table.pack(...), false
         task.spawn(function()
             pcall(function()
-                if remote:IsA("RemoteFunction") then
+                if U.Call then
+                    U.Call(remote, table.unpack(args, 1, args.n))
+                elseif remote:IsA("RemoteFunction") then
                     remote:InvokeServer(table.unpack(args, 1, args.n))
                 else
                     remote:FireServer(table.unpack(args, 1, args.n))

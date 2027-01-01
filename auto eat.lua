@@ -68,12 +68,14 @@ return function(ctx)
         if remote:IsA("RemoteFunction") then
             -- InvokeServer kann blockieren -> eigener Thread, damit "eating" nie hängen bleibt
             task.spawn(function()
-                local ok, err = pcall(remote.InvokeServer, remote, args)
+                local ok, err
+                if U.Call then ok, err = U.Call(remote, args) else ok, err = pcall(remote.InvokeServer, remote, args) end
                 if not ok then U.Log("Eat", "Remote-Fehler:", err) end
             end)
             return true
         end
-        local ok, err = pcall(remote.FireServer, remote, args)
+        local ok, err
+        if U.Call then ok, err = U.Call(remote, args) else ok, err = pcall(remote.FireServer, remote, args) end
         if not ok then U.Log("Eat", "Remote-Fehler:", err) end
         return ok
     end
@@ -219,7 +221,9 @@ return function(ctx)
             -- vorher nichts gehalten -> Mahlzeit ablegen
             if UnequipHandle then
                 pcall(function()
-                    if UnequipHandle:IsA("RemoteFunction") then
+                    if U.Call then
+                        U.Call(UnequipHandle)
+                    elseif UnequipHandle:IsA("RemoteFunction") then
                         UnequipHandle:InvokeServer()
                     elseif UnequipHandle:IsA("RemoteEvent") then
                         UnequipHandle:FireServer()

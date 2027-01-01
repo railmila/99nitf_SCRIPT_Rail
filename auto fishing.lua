@@ -99,6 +99,7 @@ return function(ctx)
     end
 
     local function fire(remote, ...)
+        if U and U.Call then return U.Call(remote, ...) end
         if remote:IsA("RemoteFunction") then
             return pcall(remote.InvokeServer, remote, ...)
         end
